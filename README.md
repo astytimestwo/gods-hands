@@ -31,6 +31,8 @@ Durations are positive minutes, at most 1,825 days. Selection rounds upward and 
 
 Secrets use a hidden prompt or stdin, never positional arguments. Source files remain untouched. Reveal destinations are never overwritten. Local ciphertext can be deleted at any time; there is no anti-deletion guarantee.
 
+Text `unlock` deliberately writes recovered plaintext to stdout. Run it only in a trusted terminal or pipeline; terminal recording, shell transcripts, redirection and captured job logs can retain that plaintext.
+
 Alternative entry points are `python -m gods_hands`, `python cli.py`, `run.bat`, and `bash run.sh`. The launchers work outside the checkout. Exit codes: 0 success, 1 input/data/IO error, 2 argument usage, 3 locked, 4 network unavailable.
 
 Storage defaults to `%LOCALAPPDATA%/GodsHands` on Windows and `$XDG_DATA_HOME/GodsHands` or `~/.local/share/GodsHands` elsewhere. Override with `--vault PATH` before the command. Back up the complete vault directory while no operation is running.

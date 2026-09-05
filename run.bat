@@ -4,11 +4,12 @@ set "SCRIPT_DIR=%~dp0"
 
 if exist "%SCRIPT_DIR%.venv\Scripts\python.exe" goto run_venv
 
-where py >nul 2>&1
-if not errorlevel 1 goto run_py
-
+rem Honor the interpreter selected on PATH (including activated environments).
 where python >nul 2>&1
 if not errorlevel 1 goto run_python
+
+where py >nul 2>&1
+if not errorlevel 1 goto run_py
 
 >&2 echo [ERROR] Python not found. Install Python 3.10 or newer first.
 exit /b 1
