@@ -1,0 +1,1038 @@
+"""Core persistence and encryption engine for the God's Hands local vault."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac as _hmac
+import json
+import math
+import os
+import platform
+import subprocess  # absolute pinned path; no shell lookup  # nosec B404
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, ClassVar
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+from .drand_client import DrandClient, DrandError, DrandOfflineError
+from .drand_constants import CHAIN_HASH
+from .tlock_engine import TLockEngine, TLockError
+
+
+class VaultError(Exception):
+    """The vault is malformed, unavailable, or failed a cryptographic check."""
+
+
+class VaultLockedError(VaultError):
+    def __init__(
+        self,
+        message: str,
+        seconds_remaining: float,
+        target_round: int | None = None,
+    ):
+        super().__init__(message)
+        self.seconds_remaining = max(0.0, float(seconds_remaining))
+        self.target_round = target_round
+
+
+class VaultOfflineError(VaultError):
+    """A network-backed operation cannot proceed without a verified beacon."""
+
+
+def _is_garbage_identifier(value: str) -> bool:
+    """Return whether a firmware identifier is blank or a common OEM placeholder."""
+    normalized = value.strip().lower()
+    if not normalized:
+        return True
+    garbage_keywords = {
+        "ffffffff",
+        "0000000000",
+        "none",
+        "default string",
+        "to be filled by o.e.m.",
+        "to be filled by oem",
+        "not specified",
+        "unknown",
+        "system serial number",
+        "1234567890",
+        "fill in at oem",
+        "to be filled by o.e.m",
+        "not applicable",
+        "n/a",
+        "invalid",
+        "null",
+        "00000000-0000-0000-0000-000000000000",
+    }
+    if normalized in garbage_keywords:
+        return True
+    return len(normalized) > 1 and all(
+        character == normalized[0] for character in normalized
+    )
+
+
+def _is_valid_uuid(value: str) -> bool:
+    """Return whether ``value`` is a canonical lowercase/uppercase UUID string."""
+    try:
+        parsed = uuid.UUID(str(value))
+        return str(parsed) == str(value).lower()
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def _default_data_dir() -> Path:
+    """Return the normal per-user application data directory."""
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    return base / "GodsHands"
+
+
+class Vault:
+    """Versioned local vault with soft and drand-backed lock modes."""
+
+    DEFAULT_PATH = _default_data_dir() / "vault.json"
+    SCHEMA = "7.0-TLock"
+    SUPPORTED_SCHEMAS: ClassVar[frozenset[str]] = frozenset({SCHEMA})
+
+    MAX_DAYS = 5 * 365
+    MAX_SECRET_BYTES = 50 * 1024 * 1024
+    MAX_VAULT_BYTES = 128 * 1024 * 1024
+    MAX_NAME_CHARS = 128
+    CHUNK_SIZE = 8 * 1024 * 1024
+    LOCK_TIMEOUT_SECONDS = 10.0
+
+    ENC_MAGIC_V1 = b"GVLT"
+    ENC_MAGIC = b"GVL2"
+    ENC_HEADER_SIZE = 4 + 16 + 32
+
+    def __init__(self, file_path: str | None = None):
+        self.file_path = (
+            Path(file_path).expanduser().resolve() if file_path else self.DEFAULT_PATH
+        )
+        self._machine_seed = self._get_machine_id()
+        self._vault_integrity_key = self._integrity_key(self._machine_seed)
+
+    # -- identity and local device affinity ---------------------------------
+
+    @staticmethod
+    def _integrity_key(machine_seed: bytes) -> bytes:
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"GodsHands-vault-integrity-v1",
+            info=b"vault-integrity",
+        ).derive(machine_seed)
+
+    @staticmethod
+    def _powershell_path() -> Path | None:
+        if sys.platform != "win32":
+            return None
+        system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        candidate = (
+            system_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        )
+        return candidate if candidate.is_file() else None
+
+    def _get_machine_id(self, reject_garbage: bool = True) -> bytes:
+        """Derive the historical device-affinity seed without shell lookup hijacking."""
+        identifiers: list[bytes] = []
+        powershell = self._powershell_path()
+        if powershell is not None:
+            command = (
+                "Get-CimInstance Win32_ComputerSystemProduct | "
+                "ForEach-Object { $_.IdentifyingNumber + '|' + $_.UUID + '|' + "
+                "(Get-CimInstance Win32_BaseBoard).SerialNumber }"
+            )
+            try:
+                result = subprocess.run(  # fixed executable and command  # nosec B603
+                    [
+                        str(powershell),
+                        "-NoLogo",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        command,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if result.returncode == 0:
+                    for part in result.stdout.strip().split("|"):
+                        identifier = part.strip()
+                        if not identifier:
+                            continue
+                        if reject_garbage and _is_garbage_identifier(identifier):
+                            continue
+                        if not reject_garbage and identifier == "FFFFFFFF":
+                            continue
+                        identifiers.append(identifier.encode("utf-8"))
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        identifiers.append(uuid.getnode().to_bytes(6, "big"))
+        system_info = f"{platform.machine()}-{platform.processor()}".encode()
+        hostname = platform.node().encode("utf-8")
+        combined = b"|".join(identifiers) + hostname + system_info
+        return HKDF(
+            algorithm=hashes.SHA3_512(),
+            length=64,
+            salt=b"GodsHands-machine-salt-v2",
+            info=b"GodsHands-v1-machine-seed",
+        ).derive(combined)
+
+    @staticmethod
+    def _get_legacy_machine_id() -> bytes:
+        """Pre-v5 device seed retained only for reveal compatibility."""
+        mac = uuid.getnode()
+        system_info = f"{platform.machine()}-{platform.processor()}"
+        seed_value = (mac << 5) ^ (len(system_info) * 997) ^ (mac >> 3)
+        mixed = f"{seed_value:x}" + system_info[::-1] + f"{mac:x}"
+        return hashlib.sha3_512(mixed.encode()).digest()
+
+    # -- validation ---------------------------------------------------------
+
+    @classmethod
+    def _normalize_name(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise TypeError("Name must be text.")
+        name = value.strip()
+        if not name:
+            raise ValueError("Name is required.")
+        if len(name) > cls.MAX_NAME_CHARS:
+            raise ValueError(f"Name cannot exceed {cls.MAX_NAME_CHARS} characters.")
+        if any(ord(character) < 32 or ord(character) == 127 for character in name):
+            raise ValueError("Name cannot contain control characters.")
+        return name
+
+    @classmethod
+    def _validate_duration(cls, days: Any) -> float:
+        if (
+            isinstance(days, bool)
+            or not isinstance(days, (int, float))
+            or not math.isfinite(days)
+        ):
+            raise ValueError("Duration must be a finite number.")
+        days = float(days)
+        if days <= 0:
+            raise ValueError("Duration must be positive.")
+        if days > cls.MAX_DAYS:
+            raise ValueError(f"Duration exceeds maximum ({cls.MAX_DAYS} days).")
+        return days
+
+    def _enc_path(self, enc_id: Any) -> Path:
+        """Resolve a UUID payload path and prove it is a direct vault-dir child."""
+        if not _is_valid_uuid(enc_id):
+            raise VaultError(f"Invalid encrypted file identifier: {enc_id!r}.")
+        parent = self.file_path.parent.resolve()
+        candidate = parent / f"{enc_id}.enc"
+        if candidate.is_symlink():
+            raise VaultError("Encrypted payload must not be a symbolic link.")
+        resolved = candidate.resolve()
+        if resolved.parent != parent:
+            raise VaultError("Encrypted payload path escaped the vault directory.")
+        return resolved
+
+    @staticmethod
+    def _finite_timestamp(value: Any, field: str) -> float:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise VaultError(f"Record field {field!r} must be a finite timestamp.")
+        return float(value)
+
+    def _validate_record(self, key: str, item: Any, schema: str) -> None:
+        if not isinstance(key, str) or not key:
+            raise VaultError("Vault item names must be non-empty strings.")
+        if not isinstance(item, dict):
+            raise VaultError(f"Vault item {key!r} must be a JSON object.")
+        if item.get("name") != key:
+            raise VaultError(f"Vault item {key!r} has inconsistent name metadata.")
+        try:
+            if self._normalize_name(key) != key:
+                raise ValueError("Name is not normalized")
+        except (ValueError, TypeError) as exc:
+            raise VaultError("Vault item name is invalid.") from exc
+        self._finite_timestamp(item.get("unlock_timestamp"), "unlock_timestamp")
+
+        mode = item.get("mode")
+        if not isinstance(mode, str) or mode not in {"simple", "tlock"}:
+            raise VaultError(f"Vault item {key!r} has unsupported mode {mode!r}.")
+        entry_type = item.get("type", "text")
+        if not isinstance(entry_type, str) or entry_type not in {
+            "text",
+            "file",
+            "folder",
+            "large_file",
+        }:
+            raise VaultError(f"Vault item {key!r} has unsupported type {entry_type!r}.")
+        if "permanent" in item and not isinstance(item["permanent"], bool):
+            raise VaultError(f"Vault item {key!r} has a non-boolean permanent flag.")
+
+        if entry_type == "large_file":
+            self._enc_path(item.get("enc_id"))
+            if not isinstance(item.get("original_filename"), str):
+                raise VaultError(f"Large-file item {key!r} has no original filename.")
+        elif not isinstance(item.get("secret_enc"), str):
+            raise VaultError(f"Vault item {key!r} has no encrypted secret payload.")
+
+        if mode == "simple":
+            key_fields = {"wrapped_dek_simple", "wrapped_dek", "wrapped_file_key"}
+            if (
+                not any(isinstance(item.get(field), str) for field in key_fields)
+                and entry_type == "large_file"
+            ):
+                raise VaultError(f"Simple large-file item {key!r} has no wrapped key.")
+        elif mode == "tlock":
+            target_round = item.get("target_round")
+            if (
+                isinstance(target_round, bool)
+                or not isinstance(target_round, int)
+                or target_round < 1
+            ):
+                raise VaultError(f"Tlock item {key!r} has an invalid target round.")
+            wrapped = item.get("wrapped_dek")
+            if not isinstance(wrapped, Mapping):
+                raise VaultError(f"Tlock item {key!r} has no wrapped DEK bundle.")
+            if wrapped.get("target_round") != target_round:
+                raise VaultError(f"Tlock item {key!r} has conflicting target rounds.")
+            if wrapped.get("chain_hash") != CHAIN_HASH:
+                raise VaultError(f"Tlock item {key!r} is not pinned to quicknet.")
+            if wrapped.get("version") == TLockEngine.FORMAT_VERSION:
+                try:
+                    TLockEngine.validate_bundle(wrapped)
+                except TLockError as exc:
+                    raise VaultError(f"Tlock item {key!r} is malformed: {exc}") from exc
+                anchor_round = item.get("anchor_round")
+                if (
+                    isinstance(anchor_round, bool)
+                    or not isinstance(anchor_round, int)
+                    or not 1 <= anchor_round < target_round
+                ):
+                    raise VaultError(f"Tlock item {key!r} has an invalid anchor round.")
+                expected_release = DrandClient.round_to_time(target_round)
+                if float(item["unlock_timestamp"]) != expected_release:
+                    raise VaultError(
+                        f"Tlock item {key!r} has a release time that conflicts with its target round."
+                    )
+            elif wrapped.get("version") != "tlock-v1":
+                raise VaultError(f"Tlock item {key!r} has an unknown bundle version.")
+            cached = item.get("round_signature")
+            if cached is not None:
+                if not isinstance(cached, str) or len(cached) != 96:
+                    raise VaultError(
+                        f"Tlock item {key!r} has an invalid cached signature."
+                    )
+                try:
+                    bytes.fromhex(cached)
+                except ValueError as exc:
+                    raise VaultError(
+                        f"Tlock item {key!r} has a non-hex cached signature."
+                    ) from exc
+
+    def _validate_document(self, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            raise VaultError("Invalid vault format: root must be a JSON object.")
+        if set(data) != {"schema", "items"}:
+            raise VaultError("Invalid vault format: unexpected or missing root fields.")
+        schema = data.get("schema")
+        if not isinstance(schema, str) or schema not in self.SUPPORTED_SCHEMAS:
+            raise VaultError(
+                f"Unsupported vault schema: {schema!r}. Export with the earlier application before upgrading; this file has not been modified."
+            )
+        items = data.get("items")
+        if not isinstance(items, dict):
+            raise VaultError("Invalid vault format: 'items' must be a JSON object.")
+        for key, item in items.items():
+            self._validate_record(key, item, schema)
+        return data
+
+    # -- inter-process persistence -----------------------------------------
+
+    @contextmanager
+    def _exclusive_lock(self) -> Iterator[None]:
+        """Serialize read-modify-write transactions across local processes."""
+        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.file_path.with_name(f".{self.file_path.name}.lock")
+        if lock_path.is_symlink():
+            raise VaultError("Vault lock must not be a symbolic link.")
+        with open(lock_path, "a+b") as lock_file:
+            if lock_file.seek(0, os.SEEK_END) == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            if sys.platform == "win32":
+                import msvcrt
+
+                acquire = lambda: msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                self._acquire_lock(acquire)
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                self._acquire_lock(
+                    lambda: fcntl.flock(
+                        lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
+                    )
+                )
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _acquire_lock(self, acquire) -> None:
+        deadline = time.monotonic() + self.LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                acquire()
+                return
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise VaultError(
+                        "Vault is busy; lock acquisition timed out."
+                    ) from exc
+                time.sleep(0.05)
+
+    @staticmethod
+    def _check_sealing_round(target_round: int) -> None:
+        """Fail closed if sealing has consumed the remaining round budget."""
+        try:
+            latest = DrandClient.get_latest_round()
+        except DrandError as exc:
+            raise VaultOfflineError(
+                f"Cannot verify the sealing deadline: {exc}"
+            ) from exc
+        if target_round <= latest["round"] + 2:
+            raise VaultError(
+                "Sealing deadline is too close or has passed; retry the lock."
+            )
+
+    def _compute_vault_hmac(self, data: Mapping[str, Any]) -> str:
+        clean = {
+            "schema": data.get("schema", self.SCHEMA),
+            "items": data.get("items", {}),
+        }
+        # Keep the historical default ASCII escaping: changing this would make
+        # otherwise-valid v5/v6 vaults with non-ASCII names fail authentication.
+        canonical = json.dumps(clean, sort_keys=True, separators=(",", ":"))
+        return _hmac.new(
+            self._vault_integrity_key, canonical.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+    @staticmethod
+    def _compute_hmac_with_key(data: Mapping[str, Any], key: bytes) -> str:
+        clean = {"schema": data.get("schema"), "items": data.get("items", {})}
+        canonical = json.dumps(clean, sort_keys=True, separators=(",", ":"))
+        return _hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def _load_raw(self) -> dict[str, Any]:
+        """Load, authenticate, and structurally validate the vault fail-closed."""
+        if not self.file_path.exists():
+            return {"schema": self.SCHEMA, "items": {}}
+        try:
+            if self.file_path.stat().st_size == 0:
+                raise VaultError(
+                    "Existing vault is empty or truncated; restore a backup."
+                )
+            if self.file_path.stat().st_size > self.MAX_VAULT_BYTES:
+                raise VaultError("Vault exceeds the supported metadata size limit.")
+            with open(self.file_path, "r", encoding="utf-8") as stream:
+                document = json.load(stream)
+        except (OSError, ValueError) as exc:
+            raise VaultError(f"Vault file is corrupted or unreadable: {exc}") from exc
+        if not isinstance(document, dict):
+            raise VaultError("Invalid vault format: root must be a JSON object.")
+
+        stored_hmac = document.get("_hmac")
+        data = {key: value for key, value in document.items() if key != "_hmac"}
+        items = data.get("items")
+        if stored_hmac is None:
+            if items:
+                raise VaultError(
+                    "Vault integrity verification failed: unsigned non-empty vault."
+                )
+            return self._validate_document(data)
+        if not isinstance(stored_hmac, str) or len(stored_hmac) != 64:
+            raise VaultError("Vault integrity tag has an invalid format.")
+        try:
+            if len(bytes.fromhex(stored_hmac)) != 32:
+                raise ValueError("Incorrect HMAC length")
+        except ValueError as exc:
+            raise VaultError("Vault integrity tag must be 32 bytes of hex.") from exc
+
+        computed = self._compute_vault_hmac(data)
+        if not _hmac.compare_digest(computed, stored_hmac):
+            # v5/v6 compatibility for machines whose OEM placeholder filtering changed.
+            unfiltered_seed = self._get_machine_id(reject_garbage=False)
+            unfiltered_key = self._integrity_key(unfiltered_seed)
+            fallback = self._compute_hmac_with_key(data, unfiltered_key)
+            if _hmac.compare_digest(fallback, stored_hmac):
+                self._machine_seed = unfiltered_seed
+                self._vault_integrity_key = unfiltered_key
+            else:
+                raise VaultError(
+                    "Vault integrity check failed; the file changed or belongs to a different device."
+                )
+        return self._validate_document(data)
+
+    def _save_raw(
+        self, payload: Mapping[str, Any], *, sealing_deadline: float | None = None
+    ) -> None:
+        """Durably replace the vault through a unique same-directory temp file."""
+        data = {
+            "schema": self.SCHEMA,
+            "items": {
+                name: {k: v for k, v in item.items() if k != "permanent"}
+                for name, item in payload.get("items", {}).items()
+            },
+        }
+        self._validate_document(data)
+        document = dict(data)
+        document["_hmac"] = self._compute_vault_hmac(data)
+        encoded = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+        if len(encoded.encode("utf-8")) > self.MAX_VAULT_BYTES:
+            raise VaultError("Vault exceeds the supported metadata size limit.")
+
+        parent = self.file_path.parent
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        descriptor, temp_name = tempfile.mkstemp(
+            prefix=f".{self.file_path.name}.", suffix=".tmp", dir=parent
+        )
+        temp_path = Path(temp_name)
+        try:
+            if os.name != "nt":
+                try:
+                    os.chmod(temp_path, 0o600)
+                except OSError:
+                    pass
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+                descriptor = -1
+                stream.write(encoded)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if sealing_deadline is not None and time.monotonic() >= sealing_deadline:
+                raise VaultError(
+                    "Sealing deadline elapsed before commit; retry the lock."
+                )
+            os.replace(temp_path, self.file_path)
+            if os.name != "nt":
+                try:
+                    os.chmod(self.file_path, 0o600)
+                except OSError:
+                    pass
+            if os.name != "nt":
+                directory_fd = os.open(parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+        except Exception:
+            if descriptor >= 0:
+                os.close(descriptor)
+            temp_path.unlink(missing_ok=True)
+            raise
+
+    # -- key derivation and file format ------------------------------------
+
+    def _derive_key_simple(
+        self, unlock_timestamp: float, *, version: int = 2, legacy_machine: bool = False
+    ) -> bytes:
+        machine_seed = (
+            self._get_legacy_machine_id() if legacy_machine else self._machine_seed
+        )
+        salt = machine_seed + str(unlock_timestamp).encode("utf-8")
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(), length=32, salt=salt, iterations=500_000
+        )
+        label = b"simple-mode-v1" if version == 1 else b"simple-mode-v2"
+        return base64.urlsafe_b64encode(kdf.derive(label))
+
+    @staticmethod
+    def _file_keys(file_key: bytes, *, legacy: bool) -> tuple[bytes, bytes]:
+        if legacy:
+            return file_key[:32], file_key
+        material = HKDF(
+            algorithm=hashes.SHA256(),
+            length=64,
+            salt=b"GodsHands-file-v2",
+            info=b"AES-CTR-HMAC-SHA256 key separation",
+        ).derive(file_key)
+        return material[:32], material[32:]
+
+    def _stream_encrypt_file(
+        self, source: Path, destination: Path, file_key: bytes
+    ) -> None:
+        """Write the v2 encrypt-then-MAC streaming payload format."""
+        encryption_key, mac_key = self._file_keys(file_key, legacy=False)
+        iv = os.urandom(16)
+        encryptor = Cipher(algorithms.AES(encryption_key), modes.CTR(iv)).encryptor()
+        mac = _hmac.new(mac_key, digestmod=hashlib.sha256)
+        mac.update(self.ENC_MAGIC + iv)
+
+        try:
+            with open(destination, "xb") as output:
+                if os.name != "nt":
+                    try:
+                        os.chmod(destination, 0o600)
+                    except OSError:
+                        pass
+                output.write(self.ENC_MAGIC)
+                output.write(iv)
+                mac_offset = output.tell()
+                output.write(b"\0" * 32)
+                with open(source, "rb") as input_stream:
+                    while chunk := input_stream.read(self.CHUNK_SIZE):
+                        ciphertext = encryptor.update(chunk)
+                        mac.update(ciphertext)
+                        output.write(ciphertext)
+                tail = encryptor.finalize()
+                if tail:
+                    mac.update(tail)
+                    output.write(tail)
+                output.seek(mac_offset)
+                output.write(mac.digest())
+                output.flush()
+                os.fsync(output.fileno())
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+
+    def _stream_decrypt_file(
+        self, source: Path, destination: Path, file_key: bytes
+    ) -> None:
+        """Authenticate first, then decrypt to an exclusive no-clobber destination."""
+        destination = Path(destination)
+        if destination.exists() or destination.is_symlink():
+            raise VaultError(f"Destination already exists: {destination}")
+        if not destination.parent.is_dir():
+            raise VaultError(
+                f"Destination directory does not exist: {destination.parent}"
+            )
+
+        temp_path: Path | None = None
+        try:
+            with open(source, "rb") as input_stream:
+                magic = input_stream.read(4)
+                if magic not in {self.ENC_MAGIC, self.ENC_MAGIC_V1}:
+                    raise VaultError("Invalid encrypted-file header.")
+                iv = input_stream.read(16)
+                stored_mac = input_stream.read(32)
+                if len(iv) != 16 or len(stored_mac) != 32:
+                    raise VaultError("Encrypted-file header is truncated.")
+                payload_offset = input_stream.tell()
+                legacy = magic == self.ENC_MAGIC_V1
+                encryption_key, mac_key = self._file_keys(file_key, legacy=legacy)
+
+                first_mac = _hmac.new(mac_key, digestmod=hashlib.sha256)
+                first_mac.update(iv if legacy else magic + iv)
+                while chunk := input_stream.read(self.CHUNK_SIZE):
+                    first_mac.update(chunk)
+                if not _hmac.compare_digest(first_mac.digest(), stored_mac):
+                    raise VaultError("Encrypted-file HMAC verification failed.")
+
+                input_stream.seek(payload_offset)
+                decryptor = Cipher(
+                    algorithms.AES(encryption_key), modes.CTR(iv)
+                ).decryptor()
+                second_mac = _hmac.new(mac_key, digestmod=hashlib.sha256)
+                second_mac.update(iv if legacy else magic + iv)
+                descriptor, temp_name = tempfile.mkstemp(
+                    prefix=f".{destination.name}.",
+                    suffix=".tmp",
+                    dir=destination.parent,
+                )
+                temp_path = Path(temp_name)
+                if os.name != "nt":
+                    try:
+                        os.chmod(temp_path, 0o600)
+                    except OSError:
+                        pass
+                with os.fdopen(descriptor, "wb") as output:
+                    while chunk := input_stream.read(self.CHUNK_SIZE):
+                        second_mac.update(chunk)
+                        output.write(decryptor.update(chunk))
+                    output.write(decryptor.finalize())
+                    output.flush()
+                    os.fsync(output.fileno())
+
+                if not _hmac.compare_digest(second_mac.digest(), stored_mac):
+                    raise VaultError("Encrypted file changed during decryption.")
+            try:
+                os.link(temp_path, destination)
+            except FileExistsError as exc:
+                raise VaultError(f"Destination already exists: {destination}") from exc
+            except OSError as exc:
+                raise VaultError(
+                    f"Could not atomically create the output without overwriting it: {exc}"
+                ) from exc
+            temp_path.unlink()
+            temp_path = None
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    # -- record key resolution ---------------------------------------------
+
+    @staticmethod
+    def _fernet_unwrap(token: str, key: bytes) -> bytes:
+        try:
+            return Fernet(key).decrypt(token.encode("utf-8"))
+        except (InvalidToken, ValueError, TypeError) as exc:
+            raise VaultError("Wrapped key authentication failed.") from exc
+
+    def _simple_key(self, item: Mapping[str, Any]) -> bytes:
+        unlock_timestamp = float(item["unlock_timestamp"])
+        now = time.time()
+        if now < unlock_timestamp:
+            raise VaultLockedError(
+                "This is a soft lock and its local timer has not expired.",
+                unlock_timestamp - now,
+            )
+
+        if isinstance(item.get("wrapped_dek_simple"), str):
+            key = self._derive_key_simple(unlock_timestamp, version=2)
+            return self._fernet_unwrap(item["wrapped_dek_simple"], key)
+
+        wrapped = item.get("wrapped_file_key") or item.get("wrapped_dek")
+        if isinstance(wrapped, str):
+            for legacy_machine in (True, False):
+                key = self._derive_key_simple(
+                    unlock_timestamp, version=1, legacy_machine=legacy_machine
+                )
+                try:
+                    return Fernet(key).decrypt(wrapped.encode("utf-8"))
+                except (InvalidToken, ValueError, TypeError):
+                    continue
+            raise VaultError(
+                "Legacy soft-lock key could not be recovered on this device."
+            )
+
+        # Pre-envelope text entries used the derived key directly.
+        return self._derive_key_simple(unlock_timestamp, version=1)
+
+    def _tlock_key(self, item: Mapping[str, Any]) -> tuple[bytes, bytes | None]:
+        signature: bytes | None
+        target_round = int(item["target_round"])
+        wrapped = item["wrapped_dek"]
+        if wrapped.get("version") == "tlock-v1":
+            raise VaultError(
+                "This entry uses the unrecoverable tlock-v1 hash domain. No genuine "
+                "quicknet signature can decrypt it; restore the original plaintext "
+                "from a separate backup if one exists."
+            )
+        cached = item.get("round_signature")
+        if isinstance(cached, str):
+            signature = bytes.fromhex(cached)
+            try:
+                return TLockEngine.decrypt_dek(wrapped, signature), None
+            except TLockError as exc:
+                raise VaultError(
+                    f"Cached quicknet signature or bundle is invalid: {exc}"
+                ) from exc
+
+        try:
+            signature = DrandClient.get_round_signature(target_round)
+        except DrandOfflineError as exc:
+            raise VaultOfflineError(
+                f"No verified quicknet signature is available for round #{target_round}: {exc}"
+            ) from exc
+        except DrandError as exc:
+            raise VaultOfflineError(f"Quicknet lookup failed: {exc}") from exc
+        if signature is None:
+            remaining = DrandClient.round_to_time(target_round) - time.time()
+            raise VaultLockedError(
+                f"Quicknet round #{target_round} has not been published.",
+                remaining,
+                target_round,
+            )
+        try:
+            return TLockEngine.decrypt_dek(wrapped, signature), signature
+        except TLockError as exc:
+            raise VaultError(f"Tlock bundle could not be decrypted: {exc}") from exc
+
+    def _entry_key(self, item: Mapping[str, Any]) -> tuple[bytes, bytes | None]:
+        mode = item.get("mode")
+        if mode == "simple":
+            return self._simple_key(item), None
+        if mode == "tlock":
+            return self._tlock_key(item)
+        raise VaultError(f"Unsupported lock mode: {mode!r}.")
+
+    def _cache_signature(self, name: str, target_round: int, signature: bytes) -> None:
+        """Best-effort cache of already-public, locally verified release material."""
+        try:
+            with self._exclusive_lock():
+                data = self._load_raw()
+                current = data["items"].get(name)
+                if (
+                    current is None
+                    or current.get("mode") != "tlock"
+                    or current.get("target_round") != target_round
+                ):
+                    return
+                TLockEngine.verify_round_signature(target_round, signature)
+                current["round_signature"] = signature.hex()
+                self._save_raw(data)
+        except (OSError, VaultError, TLockError):
+            # Caching is an availability optimization; a successful reveal must not
+            # be turned into failure merely because the cache could not be written.
+            return
+
+    # -- public operations --------------------------------------------------
+
+    def lock(
+        self,
+        name: str,
+        secret: str,
+        days: float,
+        type: str = "text",
+        filename: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a text/embedded record and return non-secret lock metadata."""
+        name = self._normalize_name(name)
+        days = self._validate_duration(days)
+        if not isinstance(secret, str):
+            raise TypeError("Secret must be text.")
+        if type not in {"text", "file", "folder"}:
+            raise ValueError("Embedded entry type must be text, file, or folder.")
+        secret_bytes = secret.encode("utf-8")
+        if len(secret_bytes) > self.MAX_SECRET_BYTES:
+            raise ValueError(
+                f"Secret exceeds maximum size ({self.MAX_SECRET_BYTES // (1024 * 1024)} MB)."
+            )
+
+        dek = os.urandom(32)
+        secret_encrypted = (
+            Fernet(base64.urlsafe_b64encode(dek)).encrypt(secret_bytes).decode()
+        )
+        try:
+            criteria = DrandClient.get_lock_criteria(days * 86_400)
+        except DrandError as exc:
+            raise VaultOfflineError(
+                f"A live verified quicknet anchor is required to create this lock: {exc}"
+            ) from exc
+        target_round = criteria["target_round"]
+        sealing_deadline = time.monotonic() + DrandClient._SEALING_MARGIN_SECONDS
+        record: dict[str, Any] = {
+            "name": name,
+            "secret_enc": secret_encrypted,
+            "wrapped_dek": TLockEngine.encrypt_dek(dek, target_round),
+            "target_round": target_round,
+            "anchor_round": criteria["anchor_round"],
+            "unlock_timestamp": criteria["unlock_timestamp"],
+            "type": type,
+            "filename": Path(filename).name if filename else None,
+            "mode": "tlock",
+        }
+
+        with self._exclusive_lock():
+            data = self._load_raw()
+            if name in data["items"]:
+                raise ValueError(f"An entry named {name!r} already exists.")
+            self._check_sealing_round(target_round)
+            data["items"][name] = record
+            self._save_raw(data, sealing_deadline=sealing_deadline)
+        return {
+            "name": name,
+            "mode": record["mode"],
+            "unlock_timestamp": record["unlock_timestamp"],
+            "target_round": record.get("target_round"),
+        }
+
+    def lock_large(
+        self,
+        name: str,
+        src_path: Path,
+        original_filename: str,
+        days: float,
+    ) -> dict[str, Any]:
+        """Encrypt a file in bounded memory, then atomically add its metadata."""
+        name = self._normalize_name(name)
+        days = self._validate_duration(days)
+        source = Path(src_path).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(f"Source file not found: {src_path}")
+        safe_filename = Path(str(original_filename)).name
+        if not safe_filename or safe_filename in {".", ".."}:
+            raise ValueError("Original filename is invalid.")
+
+        file_key = os.urandom(32)
+        enc_id = str(uuid.uuid4())
+        final_payload = self._enc_path(enc_id)
+        final_payload.parent.mkdir(parents=True, exist_ok=True)
+        staged_payload = final_payload.with_name(f".{enc_id}.{uuid.uuid4().hex}.tmp")
+        self._stream_encrypt_file(source, staged_payload, file_key)
+
+        try:
+            try:
+                criteria = DrandClient.get_lock_criteria(days * 86_400)
+            except DrandError as exc:
+                raise VaultOfflineError(
+                    f"A live verified quicknet anchor is required to create this lock: {exc}"
+                ) from exc
+            target_round = criteria["target_round"]
+            sealing_deadline = time.monotonic() + DrandClient._SEALING_MARGIN_SECONDS
+            record: dict[str, Any] = {
+                "name": name,
+                "enc_id": enc_id,
+                "wrapped_dek": TLockEngine.encrypt_dek(file_key, target_round),
+                "target_round": target_round,
+                "anchor_round": criteria["anchor_round"],
+                "unlock_timestamp": criteria["unlock_timestamp"],
+                "original_filename": safe_filename,
+                "type": "large_file",
+                "mode": "tlock",
+            }
+
+            with self._exclusive_lock():
+                data = self._load_raw()
+                if name in data["items"]:
+                    raise ValueError(f"An entry named {name!r} already exists.")
+                self._check_sealing_round(target_round)
+                os.replace(staged_payload, final_payload)
+                # Replacement may commit before fsync fails. Preserve ciphertext.
+                data["items"][name] = record
+                self._save_raw(data, sealing_deadline=sealing_deadline)
+        except Exception:
+            staged_payload.unlink(missing_ok=True)
+            raise
+
+        return {
+            "name": name,
+            "mode": record["mode"],
+            "unlock_timestamp": record["unlock_timestamp"],
+            "target_round": record.get("target_round"),
+        }
+
+    def get_all_locks(self) -> list[dict[str, Any]]:
+        data = self._load_raw()
+        now = time.time()
+        result = []
+        for name, item in data["items"].items():
+            unlock_timestamp = float(item["unlock_timestamp"])
+            remaining = max(0.0, unlock_timestamp - now)
+            result.append(
+                {
+                    "name": name,
+                    "is_locked": remaining > 0,
+                    "time_remaining": remaining,
+                    "unlock_timestamp": unlock_timestamp,
+                    "target_round": item.get("target_round"),
+                    "mode": item.get("mode"),
+                    "type": item.get("type", "text"),
+                    "filename": item.get("original_filename") or item.get("filename"),
+                    "bundle_version": (
+                        item.get("wrapped_dek", {}).get("version")
+                        if isinstance(item.get("wrapped_dek"), dict)
+                        else None
+                    ),
+                }
+            )
+        return result
+
+    def reveal(self, name: str) -> dict[str, Any]:
+        name = self._normalize_name(name)
+        data = self._load_raw()
+        item = data["items"].get(name)
+        if item is None:
+            raise FileNotFoundError(f"Entry {name!r} not found.")
+        if item.get("type") == "large_file":
+            raise VaultError(f"Entry {name!r} is a large file; use reveal_to_file().")
+
+        key, new_signature = self._entry_key(item)
+        try:
+            if item.get("mode") == "simple" and not any(
+                field in item
+                for field in ("wrapped_dek_simple", "wrapped_dek", "wrapped_file_key")
+            ):
+                plaintext = Fernet(key).decrypt(item["secret_enc"].encode("utf-8"))
+            else:
+                plaintext = Fernet(base64.urlsafe_b64encode(key)).decrypt(
+                    item["secret_enc"].encode("utf-8")
+                )
+            secret = plaintext.decode("utf-8")
+        except (InvalidToken, UnicodeDecodeError, ValueError, TypeError) as exc:
+            raise VaultError(
+                "Secret authentication failed; record is damaged or on the wrong device."
+            ) from exc
+        if new_signature is not None:
+            self._cache_signature(name, int(item["target_round"]), new_signature)
+        return {
+            "name": name,
+            "secret": secret,
+            "type": item.get("type", "text"),
+            "filename": item.get("filename"),
+        }
+
+    def reveal_to_file(self, name: str, dst_path: Path) -> None:
+        name = self._normalize_name(name)
+        data = self._load_raw()
+        item = data["items"].get(name)
+        if item is None:
+            raise FileNotFoundError(f"Entry {name!r} not found.")
+        if item.get("type") != "large_file":
+            raise VaultError(f"Entry {name!r} is not a large-file lock.")
+        encrypted_file = self._enc_path(item["enc_id"])
+        if not encrypted_file.is_file() or encrypted_file.is_symlink():
+            raise VaultError(
+                f"Encrypted payload is missing or unsafe for entry {name!r}."
+            )
+
+        file_key, new_signature = self._entry_key(item)
+        self._stream_decrypt_file(encrypted_file, Path(dst_path), file_key)
+        if new_signature is not None:
+            self._cache_signature(name, int(item["target_round"]), new_signature)
+
+    def delete_lock(self, name: str) -> bool:
+        """Remove an entry; delete the referenced payload after metadata commits."""
+        name = self._normalize_name(name)
+        payload: Path | None = None
+        with self._exclusive_lock():
+            data = self._load_raw()
+            item = data["items"].get(name)
+            if item is None:
+                return False
+            if item.get("type") == "large_file":
+                payload = self._enc_path(item["enc_id"])
+            del data["items"][name]
+            self._save_raw(data)
+        if payload is not None:
+            try:
+                payload.unlink(missing_ok=True)
+            except OSError as exc:
+                raise VaultError(
+                    f"Metadata was removed, but encrypted payload cleanup failed: {exc}"
+                ) from exc
+        return True
+
+    def reset(self) -> None:
+        """Clear the vault and its referenced payloads, without overwriting source files."""
+        payloads: list[Path] = []
+        with self._exclusive_lock():
+            data = self._load_raw()
+            for item in data["items"].values():
+                if item.get("type") == "large_file":
+                    payloads.append(self._enc_path(item["enc_id"]))
+            self._save_raw({"schema": self.SCHEMA, "items": {}})
+        for payload in payloads:
+            payload.unlink(missing_ok=True)

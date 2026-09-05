@@ -1,296 +1,189 @@
-import unittest
-import os
-import shutil
-import tempfile
-import time
-import json
-import hmac as _hmac
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+import pytest
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from gods_hands import vault_logic
+from gods_hands.drand_client import DrandClient
+from gods_hands.tlock_engine import TLockEngine
+from gods_hands.vault_logic import Vault, VaultError, VaultLockedError
 
-from vault_logic import Vault, VaultError, VaultLockedError, VaultOfflineError, _is_garbage_identifier
-from beacon_client import BeaconClient, BeaconError
+FIXED_MACHINE_SEED = bytes(range(64))
+BASE_TIME = 2_000_000_000.0
+SOFT_LOCK_DAYS = 4 * 60 / 86_400
+STRONG_LOCK_DAYS = 5 * 60 / 86_400
+
+# Authentic production Quicknet beacon for round 1000.
+# https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/1000
+QUICKNET_ROUND_1000_SIGNATURE = bytes.fromhex(
+    "b44679b9a59af2ec876b1a6b1ad52ea9b1615fc3982b19576350f93447cb1125"
+    "e342b73a8dd2bacbe47e4b6b63ed5e39"
+)
 
 
-class TestGodsVault(unittest.TestCase):
-    def setUp(self):
-        # Create a temporary directory for the vault file and enc files
-        self.test_dir = Path(tempfile.mkdtemp())
-        self.vault_path = self.test_dir / "test_vault.json"
-        self.vault = Vault(file_path=str(self.vault_path))
+def _fixed_machine_id(_self, reject_garbage=True):
+    del reject_garbage
+    return FIXED_MACHINE_SEED
 
-    def tearDown(self):
-        # Clean up the temporary directory
-        shutil.rmtree(self.test_dir, ignore_errors=True)
 
-    def test_garbage_identifier_filtering(self):
-        # Test the helper directly
-        self.assertTrue(_is_garbage_identifier("FFFFFFFF"))
-        self.assertTrue(_is_garbage_identifier("0000000000"))
-        self.assertTrue(_is_garbage_identifier("None"))
-        self.assertTrue(_is_garbage_identifier("Default string"))
-        self.assertTrue(_is_garbage_identifier("To Be Filled By O.E.M."))
-        self.assertTrue(_is_garbage_identifier("unknown"))
-        self.assertTrue(_is_garbage_identifier("00000000-0000-0000-0000-000000000000"))
-        self.assertTrue(_is_garbage_identifier("   "))
-        self.assertTrue(_is_garbage_identifier("0000"))  # repeating chars
-        self.assertTrue(_is_garbage_identifier("11111111"))  # repeating chars
-        self.assertFalse(_is_garbage_identifier("12345ABCDE")) # valid serial
+def _unexpected_network(*_args, **_kwargs):
+    raise AssertionError("tests must not contact a live drand relay")
 
-    def test_simple_mode_roundtrip(self):
-        name = "simple_secret"
-        secret = "hello_world_simple"
-        # Lock for 0.00001 days (~0.86 seconds)
-        days = 0.00001
-        
-        self.vault.lock(name, secret, days)
-        
-        # Immediate decrypt should fail because time hasn't passed
-        with self.assertRaises(VaultLockedError):
-            self.vault.reveal(name)
-            
-        # Mock time.time to be in the future
-        future_time = time.time() + (days * 86400) + 1
-        with patch('time.time', return_value=future_time):
-            result = self.vault.reveal(name)
-            self.assertEqual(result["secret"], secret)
 
-    def test_large_file_roundtrip_and_tamper(self):
-        # Create a dummy source file
-        src_path = self.test_dir / "source.txt"
-        content = b"This is a large file content to be encrypted!" * 100
-        src_path.write_bytes(content)
-        
-        name = "file_secret"
-        days = 0.00001
-        
-        # Lock large file
-        self.vault.lock_large(name, src_path, src_path.name, days)
-        
-        # Verify .enc file was created
-        enc_id = self.vault._load_raw()["items"][name]["enc_id"]
-        enc_file = self.vault._enc_path(enc_id)
-        self.assertTrue(enc_file.exists())
-        
-        # Immediate decrypt should fail
-        dst_path = self.test_dir / "output.txt"
-        with self.assertRaises(VaultLockedError):
-            self.vault.reveal_to_file(name, dst_path)
-            
-        # Mock time to future
-        future_time = time.time() + (days * 86400) + 1
-        with patch('time.time', return_value=future_time):
-            # Reveal success
-            self.vault.reveal_to_file(name, dst_path)
-            self.assertTrue(dst_path.exists())
-            self.assertEqual(dst_path.read_bytes(), content)
-            
-            # Remove output to test tamper
-            dst_path.unlink()
-            
-            # Tamper with the encrypted file (flip last byte)
-            enc_bytes = bytearray(enc_file.read_bytes())
-            enc_bytes[-1] ^= 0xFF
-            enc_file.write_bytes(bytes(enc_bytes))
-            
-            # Decrypt should fail with VaultError (HMAC verification fails)
-            with self.assertRaises(VaultError):
-                self.vault.reveal_to_file(name, dst_path)
-                
-            # Verify no partial plaintext file remains
-            self.assertFalse(dst_path.exists())
-            self.assertFalse(dst_path.with_name(dst_path.name + ".tmp").exists())
+@pytest.fixture
+def temp_vault(tmp_path, monkeypatch):
+    monkeypatch.setattr(Vault, "_get_machine_id", _fixed_machine_id)
+    monkeypatch.setattr(vault_logic.time, "time", lambda: BASE_TIME)
+    return Vault(file_path=str(tmp_path / "vault.json"))
 
-    def test_vault_hmac_tamper_detection(self):
-        name = "tamper_test"
-        secret = "super_secret"
-        days = 0.00001
-        
-        self.vault.lock(name, secret, days)
-        
-        # Load raw data and alter it manually back to vault.json without updating _hmac
-        with open(self.vault_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        
-        # Tamper with the item's timestamp manually
-        data["items"][name]["unlock_timestamp"] -= 1000
-        with open(self.vault_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            
-        # Initializing a new Vault instance and loading should fail due to HMAC mismatch
-        with self.assertRaises(VaultError) as ctx:
-            v2 = Vault(file_path=str(self.vault_path))
-            v2.reveal(name)
-        self.assertIn("integrity check failed", str(ctx.exception))
 
-    def test_machine_binding_fails_on_different_machine(self):
-        name = "machine_secret"
-        secret = "only_on_this_machine"
-        days = 0.00001
-        
-        self.vault.lock(name, secret, days)
-        
-        # Mock different machine ID
-        future_time = time.time() + (days * 86400) + 1
-        with patch('time.time', return_value=future_time):
-            # Same machine should work
-            result = self.vault.reveal(name)
-            self.assertEqual(result["secret"], secret)
-            
-            # Now simulate a different machine by patching _get_machine_id
-            with patch.object(Vault, '_get_machine_id', return_value=b"different_machine_seed_123456"):
-                # Initializing a vault or loading should raise VaultError on integrity check
-                with self.assertRaises(VaultError):
-                    v2 = Vault(file_path=str(self.vault_path))
-                    v2.reveal(name)
+def test_strong_lock_round_1000_encrypts_and_reveals_with_authentic_signature(
+    temp_vault, monkeypatch
+):
+    criteria_calls = []
 
-    @patch('beacon_client.requests')
-    def test_nist_mode_roundtrip(self, mock_requests):
-        # 1000000000.0 is 2001-09-09T01:46:40.000Z
-        # 1000000864.0 is 2001-09-09T02:01:04.000Z
-        start_time = 1000000000.0
-
-        # Mock responses
-        mock_last_resp = MagicMock()
-        mock_last_resp.status_code = 200
-        mock_last_resp.json.return_value = {
-            "pulse": {
-                "pulseIndex": 123456,
-                "outputValue": "a" * 128, # 512-bit hex
-                "timeStamp": "2001-09-09T01:46:40.000Z"
-            }
+    def round_1000_criteria(_cls, duration_seconds):
+        criteria_calls.append(duration_seconds)
+        return {
+            "lock_timestamp": DrandClient.round_to_time(900),
+            "requested_unlock_timestamp": DrandClient.round_to_time(900)
+            + duration_seconds,
+            "unlock_timestamp": DrandClient.round_to_time(1000),
+            "target_round": 1000,
+            "chain_hash": DrandClient.CHAIN_HASH,
+            "anchor_round": 900,
         }
-        
-        mock_time_resp = MagicMock()
-        mock_time_resp.status_code = 200
-        mock_time_resp.json.return_value = {
-            "pulse": {
-                "pulseIndex": 123461,
-                "outputValue": "b" * 128,
-                "timeStamp": "2001-09-09T02:01:04.000Z"
-            }
-        }
-        
-        mock_round_resp = MagicMock()
-        mock_round_resp.status_code = 200
-        mock_round_resp.json.return_value = {
-            "pulse": {
-                "pulseIndex": 123456,
-                "outputValue": "a" * 128,
-                "timeStamp": "2001-09-09T01:46:40.000Z"
-            }
-        }
-        
-        def mock_get(url, *args, **kwargs):
-            if "/last" in url:
-                return mock_last_resp
-            elif "/time/" in url:
-                return mock_time_resp
-            elif "/pulse/" in url:
-                return mock_round_resp
-            raise ValueError(f"Unexpected URL: {url}")
-            
-        mock_requests.get = mock_get
-        
-        # NIST mode: lock for 0.01 days (~14.4 minutes, which is >= 5 min simple threshold)
-        name = "nist_secret"
-        secret = "hello_nist"
-        days = 0.01
-        
-        # Lock item with mocked time
-        with patch('time.time', return_value=start_time):
-            self.vault.lock(name, secret, days)
-        
-        # Ensure it is locked in NIST mode
-        raw_data = self.vault._load_raw()
-        self.assertEqual(raw_data["items"][name]["mode"], "nist")
-        self.assertEqual(raw_data["items"][name]["lock_round"], 123456)
-        
-        # Case A: Locked. NIST get_pulse_by_time returns 404 (None)
-        mock_404_resp = MagicMock()
-        mock_404_resp.status_code = 404
-        
-        def mock_get_locked(url, *args, **kwargs):
-            if "/last" in url:
-                return mock_last_resp
-            elif "/time/" in url:
-                return mock_404_resp
-            elif "/pulse/" in url:
-                return mock_round_resp
-            raise ValueError(f"Unexpected URL: {url}")
-            
-        mock_requests.get = mock_get_locked
-        with patch('time.time', return_value=start_time + 854):
-            with self.assertRaises(VaultLockedError):
-                self.vault.reveal(name)
-            
-        # Case B: Unlocked. NIST get_pulse_by_time returns valid pulse
-        mock_requests.get = mock_get
-        with patch('time.time', return_value=start_time + 865):
-            result = self.vault.reveal(name)
-            self.assertEqual(result["secret"], secret)
 
-    def test_backward_compatibility_unfiltered_smbios(self):
-        # Generate the HKDF seeds
-        from cryptography.hazmat.primitives import hashes as _hashes
-        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-        from cryptography.hazmat.backends import default_backend
-        
-        # unfiltered has VM placeholder, filtered has it removed
-        identifiers_unfiltered = [b"To Be Filled By O.E.M.", b"mac_bytes"]
-        identifiers_filtered = [b"mac_bytes"]
-        
-        def get_hkdf_seed(ids):
-            combined = b"|".join(ids) + b"hostname" + b"machine-proc"
-            return HKDF(
-                algorithm=_hashes.SHA3_512(),
-                length=64,
-                salt=b"GodsHands-machine-salt-v2",
-                info=b"GodsHands-v1-machine-seed",
-                backend=default_backend()
-            ).derive(combined)
-            
-        seed_unfiltered = get_hkdf_seed(identifiers_unfiltered)
-        seed_filtered = get_hkdf_seed(identifiers_filtered)
-        
-        def mock_get_machine_id(reject_garbage=True):
-            return seed_filtered if reject_garbage else seed_unfiltered
-            
-        unfiltered_integrity_key = HKDF(
-            algorithm=hashes.SHA256(),
-            length=32,
-            salt=b"GodsHands-vault-integrity-v1",
-            info=b"vault-integrity",
-        ).derive(seed_unfiltered)
-        
-        vault_payload = {
-            "schema": Vault.SCHEMA,
-            "items": {
-                "compat_secret": {
-                    "name": "compat_secret",
-                    "secret_enc": "...",
-                    "unlock_timestamp": time.time() + 100,
-                    "mode": "simple"
-                }
-            }
-        }
-        
-        canonical = json.dumps(vault_payload, sort_keys=True, separators=(',', ':'))
-        stored_hmac = _hmac.new(unfiltered_integrity_key, canonical.encode('utf-8'), 'sha256').hexdigest()
-        vault_payload["_hmac"] = stored_hmac
-        
-        with open(self.vault_path, "w", encoding="utf-8") as f:
-            json.dump(vault_payload, f, indent=2)
-            
-        with patch.object(Vault, '_get_machine_id', side_effect=mock_get_machine_id):
-            v = Vault(file_path=str(self.vault_path))
-            loaded = v._load_raw()
-            self.assertIn("compat_secret", loaded["items"])
-            self.assertEqual(v._machine_seed, seed_unfiltered)
+    monkeypatch.setattr(
+        DrandClient, "get_lock_criteria", classmethod(round_1000_criteria)
+    )
+    metadata = temp_vault.lock("strong-secret", "future plaintext", STRONG_LOCK_DAYS)
+
+    assert criteria_calls == [pytest.approx(300)]
+    assert metadata["mode"] == "tlock"
+    assert metadata["target_round"] == 1000
+    item = temp_vault._load_raw()["items"]["strong-secret"]
+    assert item["wrapped_dek"]["version"] == TLockEngine.FORMAT_VERSION
+    assert item["wrapped_dek"]["target_round"] == 1000
+    assert "round_signature" not in item
+
+    monkeypatch.setattr(
+        DrandClient,
+        "get_round_signature",
+        classmethod(lambda _cls, round_number: None),
+    )
+    with pytest.raises(VaultLockedError) as caught:
+        temp_vault.reveal("strong-secret")
+    assert caught.value.target_round == 1000
+
+    fetched_rounds = []
+
+    def authentic_signature(_cls, round_number):
+        fetched_rounds.append(round_number)
+        return QUICKNET_ROUND_1000_SIGNATURE
+
+    monkeypatch.setattr(
+        DrandClient, "get_round_signature", classmethod(authentic_signature)
+    )
+    assert temp_vault.reveal("strong-secret")["secret"] == "future plaintext"
+    assert fetched_rounds == [1000]
+
+    cached = temp_vault._load_raw()["items"]["strong-secret"]["round_signature"]
+    assert cached == QUICKNET_ROUND_1000_SIGNATURE.hex()
+
+    def network_must_not_be_used(_cls, _round_number):
+        raise AssertionError("a cached verified signature should make reveal offline")
+
+    monkeypatch.setattr(
+        DrandClient, "get_round_signature", classmethod(network_must_not_be_used)
+    )
+    assert temp_vault.reveal("strong-secret")["secret"] == "future plaintext"
 
 
-if __name__ == '__main__':
-    unittest.main()
+def test_large_file_authentication_no_clobber_and_temp_cleanup(
+    temp_vault, tmp_path, monkeypatch
+):
+    source = tmp_path / "source.bin"
+    plaintext = bytes(range(256)) * 32
+    source.write_bytes(plaintext)
+    metadata = temp_vault.lock_large(
+        "locked-file", source, "source.bin", SOFT_LOCK_DAYS
+    )
+    item = temp_vault._load_raw()["items"]["locked-file"]
+    encrypted_path = temp_vault._enc_path(item["enc_id"])
+    pristine_encrypted = encrypted_path.read_bytes()
+    assert pristine_encrypted.startswith(Vault.ENC_MAGIC)
+
+    monkeypatch.setattr(vault_logic.time, "time", lambda: metadata["unlock_timestamp"])
+
+    existing = tmp_path / "existing.bin"
+    existing.write_bytes(b"must survive")
+    with pytest.raises(VaultError, match="Destination already exists"):
+        temp_vault.reveal_to_file("locked-file", existing)
+    assert existing.read_bytes() == b"must survive"
+
+    output = tmp_path / "revealed.bin"
+    temp_vault.reveal_to_file("locked-file", output)
+    assert output.read_bytes() == plaintext
+    output.unlink()
+
+    tampered = bytearray(pristine_encrypted)
+    tampered[-1] ^= 0x01
+    encrypted_path.write_bytes(tampered)
+    with pytest.raises(VaultError, match="HMAC verification failed"):
+        temp_vault.reveal_to_file("locked-file", output)
+    assert not output.exists()
+    assert list(tmp_path.glob(f".{output.name}.*.tmp")) == []
+
+    encrypted_path.write_bytes(pristine_encrypted)
+
+    def fail_link(_source, _destination):
+        raise OSError("simulated no-clobber commit failure")
+
+    monkeypatch.setattr(vault_logic.os, "link", fail_link)
+    with pytest.raises(VaultError, match="Could not atomically create"):
+        temp_vault.reveal_to_file("locked-file", output)
+    assert not output.exists()
+    assert list(tmp_path.glob(f".{output.name}.*.tmp")) == []
+
+
+def test_duplicate_large_file_lock_cleans_staged_payload(temp_vault, tmp_path):
+    temp_vault.lock("taken", "original", SOFT_LOCK_DAYS)
+    source = tmp_path / "source.txt"
+    source.write_text("payload", encoding="utf-8")
+    before_payloads = set(tmp_path.glob("*.enc"))
+    before_temps = set(tmp_path.glob(".*.tmp"))
+
+    with pytest.raises(ValueError, match="already exists"):
+        temp_vault.lock_large("taken", source, source.name, SOFT_LOCK_DAYS)
+
+    assert set(tmp_path.glob("*.enc")) == before_payloads
+    assert set(tmp_path.glob(".*.tmp")) == before_temps
+    assert temp_vault._load_raw()["items"]["taken"]["type"] == "text"
+
+
+def test_delete_removes_ciphertext_and_preserves_original(
+    temp_vault, tmp_path, monkeypatch
+):
+    source = tmp_path / "protected.txt"
+    source.write_text("protected payload", encoding="utf-8")
+    metadata = temp_vault.lock_large(
+        "protected-file", source, source.name, SOFT_LOCK_DAYS
+    )
+    record = temp_vault._load_raw()["items"]["protected-file"]
+    encrypted_path = temp_vault._enc_path(record["enc_id"])
+
+    monkeypatch.setattr(vault_logic.time, "time", lambda: metadata["unlock_timestamp"])
+    assert temp_vault.delete_lock("protected-file") is True
+    assert not encrypted_path.exists()
+    assert temp_vault.delete_lock("protected-file") is False
+
+
+def test_reset_cleans_referenced_payloads(temp_vault, tmp_path):
+    source = tmp_path / "protected.bin"
+    source.write_bytes(b"protected")
+    temp_vault.lock("protected-text", "secret", SOFT_LOCK_DAYS)
+    temp_vault.lock_large("protected-file", source, source.name, SOFT_LOCK_DAYS)
+    record = temp_vault._load_raw()["items"]["protected-file"]
+    encrypted_path = temp_vault._enc_path(record["enc_id"])
+
+    temp_vault.reset()
+    assert temp_vault._load_raw() == {"schema": Vault.SCHEMA, "items": {}}
+    assert not encrypted_path.exists()

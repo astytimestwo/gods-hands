@@ -1,16 +1,13 @@
-# Security Policy
+# Security policy
 
-God's Hands is security-sensitive software. Please do not publish exploit details in public issues.
+Version 0.1.0 is an unaudited alpha. The maintained line is the latest 0.1.x release.
 
-## Reporting a Vulnerability
+Use [private vulnerability reporting](https://github.com/astytimestwo/gods-hands/security/advisories/new). Include the affected commit/version, a synthetic reproduction, impact and suggested remediation. Never attach real secrets, personal files or vault backups, or post exploit details in public issues.
 
-If you find a vulnerability, report it privately to the repository owner. Include:
+## Threat model
 
-- Affected version or commit.
-- Clear reproduction steps.
-- Expected impact.
-- Any suggested mitigation.
+After honest sealing, early recovery of a new entry should require compromising the pinned Quicknet threshold or underlying cryptography. Signatures are checked locally. Freshness depends on corroborating HTTPS relays: valid historical signatures alone do not establish current time.
 
-## Scope Notes
+Administrators can capture plaintext during sealing, retain original files, modify the program, delete data or reproduce metadata keys. Device binding is a compatibility/corruption check, not a hardware boundary. No anti-deletion or post-quantum guarantee exists.
 
-Simple mode locks under five minutes are convenience locks and do not provide cryptographic time-lock guarantees. NIST mode depends on live access to the NIST Randomness Beacon API.
+Outages can delay reveal indefinitely. Python cannot promise secret-memory erasure or constant-time pairing operations. The tlock bundle is distinct from official tle/age. Independent cryptographic and filesystem review remains required; see docs/ARCHITECTURE.md and docs/RELEASE.md.

@@ -1,27 +1,26 @@
 @echo off
-SETLOCAL EnableDelayedExpansion
+setlocal
+set "SCRIPT_DIR=%~dp0"
 
-echo ✦ God's Hands v3.0 Launcher ✦
-echo Searching for compatible Python environment...
+if exist "%SCRIPT_DIR%.venv\Scripts\python.exe" goto run_venv
 
-:: Check for Python 3.13 (Preferred)
-C:\Users\me\AppData\Local\Programs\Python\Python313\python.exe --version >nul 2>&1
-if !errorlevel! == 0 (
-    echo [OK] Found Python 3.13. Launching...
-    C:\Users\me\AppData\Local\Programs\Python\Python313\python.exe app.py
-    pause
-    exit /b
-)
+where py >nul 2>&1
+if not errorlevel 1 goto run_py
 
-:: Check for Python 3.10 (Fallback)
-C:\Users\me\AppData\Local\Programs\Python\Python310\python.exe --version >nul 2>&1
-if !errorlevel! == 0 (
-    echo [OK] Found Python 3.10. Launching...
-    C:\Users\me\AppData\Local\Programs\Python\Python310\python.exe app.py
-    pause
-    exit /b
-)
+where python >nul 2>&1
+if not errorlevel 1 goto run_python
 
-echo [ERROR] No compatible Python (3.13 or 3.10) found.
-echo Python 3.14 is currently incompatible with pywebview dependencies.
-pause
+>&2 echo [ERROR] Python not found. Install Python 3.10 or newer first.
+exit /b 1
+
+:run_venv
+"%SCRIPT_DIR%.venv\Scripts\python.exe" "%SCRIPT_DIR%cli.py" %*
+exit /b %errorlevel%
+
+:run_py
+py -3 "%SCRIPT_DIR%cli.py" %*
+exit /b %errorlevel%
+
+:run_python
+python "%SCRIPT_DIR%cli.py" %*
+exit /b %errorlevel%

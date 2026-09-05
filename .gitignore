@@ -4,6 +4,8 @@ __pycache__/
 *$py.class
 .python-version
 .pytest_cache/
+.codex-test-tmp/
+pytest-cache-files-*/
 .mypy_cache/
 .ruff_cache/
 .coverage
@@ -16,6 +18,7 @@ venv/
 env/
 .env
 .env.*
+!.env.example
 
 # Build artifacts
 build/
@@ -30,7 +33,16 @@ vault.json
 *.tmp
 *.log
 
+# Unrelated local assets (never publish user files or large models)
+unrelated_files/
+
 # Local tool state
+tmp/
+_audit_tmp/
+.audit_tmp_*/
+.audit_stdtmp_*/
+_package_*/
+_build_shim/
 .claude/
 .playwright-mcp/
 .remember/
@@ -42,6 +54,3 @@ docs/superpowers/
 Thumbs.db
 Desktop.ini
 .DS_Store
-
-# Local AI models are too large for normal GitHub commits.
-models/

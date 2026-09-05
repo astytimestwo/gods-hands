@@ -1,3 +1,5 @@
-cryptography==46.0.5
-pywebview>=6.1
-requests>=2.32
+# Runtime dependencies for direct-source installs. The canonical dependency
+# metadata lives in pyproject.toml; keep these reproducible pins synchronized.
+cryptography==50.0.0
+requests==2.34.2
+py-ecc==8.0.0

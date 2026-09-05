@@ -1,0 +1,8 @@
+include README.md LICENSE SECURITY.md CONTRIBUTING.md CHANGELOG.md
+include requirements.txt run.sh run.bat cli.py
+recursive-include tests *.py
+recursive-include docs *.md
+recursive-include scripts *.py
+prune docs/superpowers
+prune unrelated_files
+global-exclude *.pyc *.enc *.gguf vault.json

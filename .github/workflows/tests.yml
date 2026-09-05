@@ -1,30 +1,98 @@
-name: Tests
-
+name: Release checks
 on:
   push:
   pull_request:
-
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  pytest:
-    runs-on: ubuntu-latest
+  test:
+    name: Tests (${{ matrix.os }}, ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.12"]
-
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install dependencies
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[dev,security]"
+      - run: python -m ruff check gods_hands tests scripts cli.py
+      - run: python -m ruff format --check gods_hands tests scripts cli.py
+      - run: python -m mypy gods_hands
+      - run: python -m pytest -q --cov=gods_hands --cov-report=term-missing --cov-fail-under=90
+      - name: Unix launcher outside checkout
+        if: runner.os != 'Windows'
+        working-directory: ${{ runner.temp }}
+        run: bash "${{ github.workspace }}/run.sh" --version
+      - name: Windows launcher outside checkout
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: ${{ runner.temp }}
+        run: '"${{ github.workspace }}\run.bat" --version'
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -e ".[security]"
+      - run: python -m bandit -q -r gods_hands
+      - run: python -m pip_audit -r requirements.txt --progress-spinner off
+      - name: Build pinned secret scanner and scan history
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest
-
-      - name: Run tests
-        run: python -m pytest -q
+          go install github.com/zricethezav/gitleaks/v8@2ca41cc1372d1e939a6a879f18cdc19fc1cac1ce
+          "$(go env GOPATH)/bin/gitleaks" git --redact --log-opts="--all" .
+      - run: git diff --check
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@5ba2889ada762081db2c4f32a729827dce632c7b # v3
+        with:
+          languages: python
+          queries: security-extended
+      - uses: github/codeql-action/analyze@5ba2889ada762081db2c4f32a729827dce632c7b # v3
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - run: python scripts/check_package.py
+      - run: python -m venv /tmp/gods-hands-wheel
+      - run: /tmp/gods-hands-wheel/bin/python -m pip install dist/*.whl
+      - name: Installed wheel outside checkout
+        working-directory: /tmp
+        run: |
+          /tmp/gods-hands-wheel/bin/python -c "from gods_hands import cli, vault_logic, drand_client, tlock_engine"
+          /tmp/gods-hands-wheel/bin/python -m gods_hands --version
+          /tmp/gods-hands-wheel/bin/gods-hands --vault /tmp/gods-hands-clean.json list
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: distributions
+          path: dist/*

@@ -1,6 +1,79 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gods-hands-vault"
+version = "0.1.0"
+description = "Local CLI for drand-backed time-locked secret and file storage"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Security :: Cryptography",
+]
+dependencies = [
+  "cryptography==50.0.0",
+  "requests==2.34.2",
+  "py-ecc==8.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "build>=1.2,<2",
+  "pytest>=8,<9",
+  "ruff>=0.9,<1",
+  "pytest-cov>=6,<8",
+  "hypothesis>=6,<7",
+  "mypy>=1.15,<2",
+  "types-requests>=2,<3",
+  "twine>=6,<7",
+]
+security = [
+  "bandit>=1.8,<2",
+  "pip-audit>=2.9,<3",
+]
+
+[project.scripts]
+gods-hands = "gods_hands.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/astytimestwo/gods-hands"
+Issues = "https://github.com/astytimestwo/gods-hands/issues"
+Security = "https://github.com/astytimestwo/gods-hands/security/policy"
+
+[tool.setuptools]
+packages = ["gods_hands"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
-markers = [
-  "live_beacon: tests that call the live NIST Randomness Beacon",
-]
+addopts = ["--strict-markers"]
+markers = ["live_drand: opt-in integration tests against Quicknet"]
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["unrelated_files", ".codex-test-tmp", "pytest-cache-files-*"]
+
+[tool.mypy]
+python_version = "3.10"
+platform = "linux"
+files = ["gods_hands"]
+check_untyped_defs = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[tool.coverage.run]
+branch = true
+source = ["gods_hands"]
+
+[tool.coverage.report]
+show_missing = true
