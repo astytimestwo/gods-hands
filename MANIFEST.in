@@ -3,6 +3,16 @@ include requirements.txt run.sh run.bat cli.py
 recursive-include tests *.py
 recursive-include docs *.md
 recursive-include scripts *.py
+include ui/package.json ui/package-lock.json ui/tsconfig.json ui/build.mjs
+recursive-include ui/src *.ts *.css
+recursive-include ui/tests *.mjs
+recursive-include gods_hands/desktop_assets *.js *.css
+prune ui/node_modules
+prune ui/.npm-cache
+prune ui/test-results
+prune ui/playwright-report
+prune _audit_tmp
+exclude docs/DESIGN-x.ai.md
 prune docs/superpowers
 prune unrelated_files
 global-exclude *.pyc *.enc *.gguf vault.json

@@ -21,6 +21,10 @@ env/
 !.env.example
 
 # Build artifacts
+node_modules/
+.npm-cache/
+ui/test-results/
+ui/playwright-report/
 build/
 dist/
 *.egg-info/

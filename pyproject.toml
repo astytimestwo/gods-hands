@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gods-hands-vault"
 version = "0.1.0"
-description = "Local CLI for drand-backed time-locked secret and file storage"
+description = "Local CLI and optional desktop vault for drand-backed time-locked secrets and files"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "GPL-3.0-only"
@@ -28,6 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = ["pywebview==6.2.1"]
 dev = [
   "build>=1.2,<2",
   "pytest>=8,<9",
@@ -45,6 +46,7 @@ security = [
 
 [project.scripts]
 gods-hands = "gods_hands.cli:main"
+gods-hands-gui = "gods_hands.gui:main"
 
 [project.urls]
 Homepage = "https://github.com/astytimestwo/gods-hands"
@@ -53,6 +55,10 @@ Security = "https://github.com/astytimestwo/gods-hands/security/policy"
 
 [tool.setuptools]
 packages = ["gods_hands"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+gods_hands = ["desktop_assets/*.js", "desktop_assets/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

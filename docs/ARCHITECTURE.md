@@ -2,6 +2,10 @@
 
 CLI calls Vault for persistence, DrandClient for pinned Quicknet relay reads, and TLockEngine for local key wrapping. No payload or key is uploaded.
 
+The optional desktop frontend calls `ApplicationService` through `DesktopBridge`, not through CLI output. pywebview loads packaged TypeScript-generated JavaScript and CSS from an in-memory HTML document, with no HTTP application server. An exact operation/field allowlist exposes only submit, poll and immediate secret cleanup; one worker performs network, crypto and file work. Native picker/drop results become expiring opaque file handles. The renderer cannot pass arbitrary source or destination paths to vault operations.
+
+`Vault.inspect_items` authenticates metadata without returning keys/ciphertext; `check_release` verifies availability without revealing plaintext. Record revisions bind frontend selections to a specific encrypted record. Reveal, recovery and deletion can reject a changed record while preserving existing CLI defaults. No cryptographic format changes are introduced by the GUI. See [desktop architecture and invariants](GUI_IMPLEMENTATION.md) and [validation evidence](GUI_VALIDATION.md).
+
 Every new lock generates a random 32-byte key. Text uses Fernet; files use AES-256-CTR with HMAC-SHA256 and separate HKDF-derived keys. The key is wrapped to a future Quicknet round. Two verified relay views corroborate selection; the sealing margin is checked immediately before metadata replacement. After release the exact-round signature and FullIdent consistency proof are verified before returning a key.
 
 ## Bundle format

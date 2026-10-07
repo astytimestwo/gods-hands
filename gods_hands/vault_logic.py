@@ -800,6 +800,111 @@ class Vault:
 
     # -- public operations --------------------------------------------------
 
+    @staticmethod
+    def _record_revision(item: Mapping[str, Any]) -> str:
+        """Identify a record without invalidating selection when its public cache changes."""
+        stable = {
+            key: value
+            for key, value in item.items()
+            if key not in {"round_signature", "permanent"}
+        }
+        return hashlib.sha256(
+            json.dumps(stable, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+    def inspect_items(self) -> list[dict[str, Any]]:
+        """Authenticated, non-secret metadata for application frontends.
+
+        This does not fetch release material or claim a timer proves availability.
+        Ciphertext, wrapped keys, signatures and device identifiers never leave here.
+        """
+        data = self._load_raw()
+        result = []
+        for name, item in data["items"].items():
+            wrapped = item.get("wrapped_dek")
+            file_size = None
+            payload_missing = False
+            if item.get("type") == "large_file":
+                payload = self._enc_path(item["enc_id"])
+                try:
+                    payload_size = payload.stat().st_size
+                    payload_missing = payload_size < self.ENC_HEADER_SIZE
+                    file_size = (
+                        None if payload_missing else payload_size - self.ENC_HEADER_SIZE
+                    )
+                except FileNotFoundError:
+                    payload_missing = True
+            result.append(
+                {
+                    "name": name,
+                    "revision": self._record_revision(item),
+                    "type": item.get("type", "text"),
+                    "mode": item["mode"],
+                    "unlock_timestamp": item["unlock_timestamp"],
+                    "target_round": item.get("target_round"),
+                    "anchor_round": item.get("anchor_round"),
+                    "filename": item.get("original_filename") or item.get("filename"),
+                    "file_size": file_size,
+                    "payload_missing": payload_missing,
+                    "bundle_version": wrapped.get("version")
+                    if isinstance(wrapped, dict)
+                    else None,
+                    "has_cached_signature": isinstance(
+                        item.get("round_signature"), str
+                    ),
+                    "schema": data["schema"],
+                }
+            )
+        return result
+
+    def check_release(self, name: str, *, fetch: bool = False) -> dict[str, Any]:
+        """Verify availability without decrypting plaintext or writing the vault."""
+        name = self._normalize_name(name)
+        data = self._load_raw()
+        item = data["items"].get(name)
+        if item is None:
+            raise FileNotFoundError("Entry not found.")
+        revision = self._record_revision(item)
+        if item["mode"] == "simple":
+            return {
+                "revision": revision,
+                "available": time.time() >= item["unlock_timestamp"],
+                "verification": "legacy_local_timer",
+            }
+        if item["wrapped_dek"].get("version") == "tlock-v1":
+            raise VaultError("This entry uses the unrecoverable tlock-v1 hash domain.")
+        target = int(item["target_round"])
+        cached = item.get("round_signature")
+        if cached is not None:
+            try:
+                TLockEngine.verify_round_signature(target, bytes.fromhex(cached))
+            except (ValueError, TypeError, TLockError) as exc:
+                raise VaultError("Cached quicknet signature is invalid.") from exc
+            return {
+                "revision": revision,
+                "available": True,
+                "verification": "cached_verified",
+            }
+        if not fetch:
+            return {
+                "revision": revision,
+                "available": False,
+                "verification": "not_checked",
+            }
+        try:
+            signature = DrandClient.get_round_signature(target)
+        except DrandError as exc:
+            raise VaultOfflineError(
+                "Verified release material is unavailable."
+            ) from exc
+        return {
+            "revision": revision,
+            "available": signature is not None,
+            "verification": "relay_verified"
+            if signature is not None
+            else "not_published",
+        }
+
     def lock(
         self,
         name: str,
@@ -950,12 +1055,19 @@ class Vault:
             )
         return result
 
-    def reveal(self, name: str) -> dict[str, Any]:
+    def reveal(
+        self, name: str, *, expected_revision: str | None = None
+    ) -> dict[str, Any]:
         name = self._normalize_name(name)
         data = self._load_raw()
         item = data["items"].get(name)
         if item is None:
             raise FileNotFoundError(f"Entry {name!r} not found.")
+        if (
+            expected_revision is not None
+            and self._record_revision(item) != expected_revision
+        ):
+            raise VaultError("Entry changed; refresh before revealing again.")
         if item.get("type") == "large_file":
             raise VaultError(f"Entry {name!r} is a large file; use reveal_to_file().")
 
@@ -984,12 +1096,19 @@ class Vault:
             "filename": item.get("filename"),
         }
 
-    def reveal_to_file(self, name: str, dst_path: Path) -> None:
+    def reveal_to_file(
+        self, name: str, dst_path: Path, *, expected_revision: str | None = None
+    ) -> None:
         name = self._normalize_name(name)
         data = self._load_raw()
         item = data["items"].get(name)
         if item is None:
             raise FileNotFoundError(f"Entry {name!r} not found.")
+        if (
+            expected_revision is not None
+            and self._record_revision(item) != expected_revision
+        ):
+            raise VaultError("Entry changed; refresh before recovering again.")
         if item.get("type") != "large_file":
             raise VaultError(f"Entry {name!r} is not a large-file lock.")
         encrypted_file = self._enc_path(item["enc_id"])
@@ -1003,7 +1122,7 @@ class Vault:
         if new_signature is not None:
             self._cache_signature(name, int(item["target_round"]), new_signature)
 
-    def delete_lock(self, name: str) -> bool:
+    def delete_lock(self, name: str, *, expected_revision: str | None = None) -> bool:
         """Remove an entry; delete the referenced payload after metadata commits."""
         name = self._normalize_name(name)
         payload: Path | None = None
@@ -1012,6 +1131,11 @@ class Vault:
             item = data["items"].get(name)
             if item is None:
                 return False
+            if (
+                expected_revision is not None
+                and self._record_revision(item) != expected_revision
+            ):
+                raise VaultError("Entry changed; refresh and confirm deletion again.")
             if item.get("type") == "large_file":
                 payload = self._enc_path(item["enc_id"])
             del data["items"][name]

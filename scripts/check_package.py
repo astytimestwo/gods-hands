@@ -1,5 +1,6 @@
 """Check dependency pins and archive contents before release."""
 
+import argparse
 import ast
 import pathlib
 import tarfile
@@ -8,6 +9,9 @@ import zipfile
 
 def main():
     root = pathlib.Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", type=pathlib.Path, default=root / "dist")
+    args = parser.parse_args()
     text = (root / "pyproject.toml").read_text(encoding="utf-8")
     # Parse only the static dependency array; this also works on Python 3.10.
     deps = ast.literal_eval(
@@ -20,7 +24,7 @@ def main():
     ]
     if sorted(deps) != sorted(requirements):
         raise SystemExit("Runtime pins differ between metadata and requirements.txt")
-    allowed_roots = {"gods_hands", "tests", "docs", "scripts", ".github"}
+    allowed_roots = {"gods_hands", "tests", "docs", "scripts", ".github", "ui"}
     allowed_files = {
         "README.md",
         "LICENSE",
@@ -38,9 +42,7 @@ def main():
         ".gitignore",
         ".gitattributes",
     }
-    archives = list((root / "dist").glob("*.whl")) + list(
-        (root / "dist").glob("*.tar.gz")
-    )
+    archives = list(args.dist.glob("*.whl")) + list(args.dist.glob("*.tar.gz"))
     if len(archives) != 2:
         raise SystemExit("Expected exactly one wheel and one source archive")
     for archive in archives:
@@ -66,11 +68,50 @@ def main():
                     and not first.endswith(".egg-info")
                 ):
                     raise SystemExit(f"Unexpected source archive member: {name}")
+        required = {
+            "gods_hands/desktop_assets/app.js",
+            "gods_hands/desktop_assets/app.css",
+            "gods_hands/gui.py",
+            "gods_hands/gui_service.py",
+            "gods_hands/gui_bridge.py",
+        }
+        if archive.suffix != ".whl":
+            required.update(
+                {
+                    "ui/build.mjs",
+                    "ui/package.json",
+                    "ui/package-lock.json",
+                    "ui/src/app.ts",
+                    "ui/tests/models.test.mjs",
+                    "ui/tests/ui.test.mjs",
+                }
+            )
+        if missing := required - set(names):
+            raise SystemExit(f"Missing desktop distribution files: {sorted(missing)}")
         for name in names:
             if any(
-                part in {"unrelated_files", ".venv", "__pycache__", "superpowers"}
+                part
+                in {
+                    "unrelated_files",
+                    ".venv",
+                    "__pycache__",
+                    "superpowers",
+                    "node_modules",
+                    ".npm-cache",
+                    "_audit_tmp",
+                    "test-results",
+                    "playwright-report",
+                }
                 for part in pathlib.PurePosixPath(name).parts
-            ) or name.endswith((".enc", ".gguf", "vault.json")):
+            ) or name.endswith(
+                (
+                    ".enc",
+                    ".gguf",
+                    "vault.json",
+                    "desktop-preferences.json",
+                    "DESIGN-x.ai.md",
+                )
+            ):
                 raise SystemExit(f"Private/generated file in distribution: {name}")
     print("Dependency pins and distribution contents verified.")
 
