@@ -36,6 +36,8 @@ npx playwright install chromium
 npm run test:browser
 ```
 
+Instead of downloading Playwright's Chromium, Windows contributors can run the browser suite on the installed Edge, which is also the WebView2 engine the desktop app uses: set `GH_BROWSER_CHANNEL=msedge` (PowerShell: `$env:GH_BROWSER_CHANNEL = "msedge"`) before `npm run test:browser`.
+
 `build` validates/transforms syntax, not TypeScript types. `test:unit` is dependency-free and does not start a browser; `test:browser` uses a synthetic native-service fixture and must never load a personal vault. It writes screenshots only to the ignored `_audit_tmp/gui-browser` directory. Use `GH_PYTHON` for the Python executable when a local `.venv` is absent. Native dialogs, file dropping, clipboard behavior and accessibility still require OS-level acceptance checks.
 
 The committed npm lockfile pins frontend test tooling; no npm packages ship in the GUI wheel. `python scripts/wheel_smoke.py --dist dist --gui` checks a fresh CLI-only installation, then the GUI extra, entry points and packaged resources outside the checkout. It uses an empty temporary vault and does not launch a native window.

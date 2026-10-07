@@ -112,7 +112,9 @@ test('900×600 light mode, focus trap and exact time / file creation', async () 
     await seal.focus(); await page.keyboard.press('Tab');
     assert.equal(await dialog.getByRole('button', { name: 'Close dialog', exact: true }).evaluate(el => el === document.activeElement), true);
     await seal.click(); await dialog.waitFor({ state: 'detached' });
-    assert.ok(await page.locator('tbody tr').count() > 6);
+    // The list refreshes only after the dialog closes; wait for the new row.
+    await page.getByText('draft.pdf', { exact: true }).first().waitFor();
+    assert.equal(await page.locator('tbody tr').count(), 7);
   } finally { await ui.close(); }
 });
 
