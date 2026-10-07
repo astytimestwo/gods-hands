@@ -91,11 +91,16 @@ def test_missing_payload_and_record_type(vault, tmp_path):
 
 
 def test_device_metadata_fallback(vault, monkeypatch):
+    # v5/v6 vaults may be signed with the unfiltered (OEM placeholder) seed.
     unfiltered = b"x" * 64
     data = {"schema": Vault.SCHEMA, "items": {}}
     data["_hmac"] = vault._compute_hmac_with_key(data, vault._integrity_key(unfiltered))
     vault.file_path.write_text(json.dumps(data), encoding="utf-8")
-    monkeypatch.setattr(vault, "_get_machine_id", lambda **k: unfiltered)
+    monkeypatch.setattr(
+        vault,
+        "_get_legacy_v2_machine_id",
+        lambda reject_garbage=True: b"y" * 64 if reject_garbage else unfiltered,
+    )
     assert vault._load_raw()["items"] == {}
     assert vault._machine_seed == unfiltered
 

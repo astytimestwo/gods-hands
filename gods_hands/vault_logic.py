@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import hmac as _hmac
 import json
@@ -29,6 +30,24 @@ from .drand_client import DrandClient, DrandError, DrandOfflineError
 from .drand_constants import CHAIN_HASH
 from .tlock_engine import TLockEngine, TLockError
 
+_LINK_FALLBACK_ERRNOS: set[int] = {
+    code
+    for code in (
+        getattr(errno, "EXDEV", None),
+        getattr(errno, "EPERM", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "EINVAL", None),
+    )
+    if isinstance(code, int)
+}
+
+_LINK_FALLBACK_WINERRORS: set[int] = {
+    1,  # ERROR_INVALID_FUNCTION (FAT32/exFAT hard links unsupported)
+    17,  # ERROR_NOT_SAME_DEVICE
+    50,  # ERROR_NOT_SUPPORTED
+}
+
 
 class VaultError(Exception):
     """The vault is malformed, unavailable, or failed a cryptographic check."""
@@ -48,6 +67,10 @@ class VaultLockedError(VaultError):
 
 class VaultOfflineError(VaultError):
     """A network-backed operation cannot proceed without a verified beacon."""
+
+
+class VaultIntegrityError(VaultError):
+    """The metadata tag does not verify with any device seed of this computer."""
 
 
 def _is_garbage_identifier(value: str) -> bool:
@@ -117,10 +140,17 @@ class Vault:
     ENC_MAGIC = b"GVL2"
     ENC_HEADER_SIZE = 4 + 16 + 32
 
+    _LINUX_MACHINE_ID_PATHS: ClassVar[tuple[Path, ...]] = (
+        Path("/etc/machine-id"),
+        Path("/var/lib/dbus/machine-id"),
+    )
+
     def __init__(self, file_path: str | None = None):
         self.file_path = (
             Path(file_path).expanduser().resolve() if file_path else self.DEFAULT_PATH
         )
+        # Writes always sign with the stable seed. ``_machine_seed`` becomes the
+        # seed that authenticated the vault, preferred for legacy soft-lock keys.
         self._machine_seed = self._get_machine_id()
         self._vault_integrity_key = self._integrity_key(self._machine_seed)
 
@@ -145,9 +175,51 @@ class Vault:
         )
         return candidate if candidate.is_file() else None
 
-    def _get_machine_id(self, reject_garbage: bool = True) -> bytes:
-        """Derive the historical device-affinity seed without shell lookup hijacking."""
-        identifiers: list[bytes] = []
+    @classmethod
+    def _read_linux_machine_id(cls) -> bytes | None:
+        """The systemd/D-Bus machine identifier, read only on Linux."""
+        if not sys.platform.startswith("linux"):
+            return None
+        for candidate in cls._LINUX_MACHINE_ID_PATHS:
+            try:
+                content = candidate.read_text(encoding="utf-8").strip()
+            except (OSError, ValueError):
+                continue
+            # Images that have not booted yet carry a placeholder, not an identity.
+            if content and content.lower() != "uninitialized":
+                return content.encode("utf-8")
+        return None
+
+    @staticmethod
+    def _read_macos_uuid() -> bytes | None:
+        """The hardware platform UUID, read only on macOS."""
+        if sys.platform != "darwin":
+            return None
+        try:
+            # Absolute pinned path, like PowerShell above: no PATH lookup.
+            result = subprocess.run(  # nosec B603
+                ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if result.returncode == 0:
+                for line in result.stdout.splitlines():
+                    if "IOPlatformUUID" in line and "=" in line:
+                        uuid_part = line.split("=")[-1].strip().strip('"')
+                        if uuid_part and not _is_garbage_identifier(uuid_part):
+                            return uuid_part.encode("utf-8")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    def _windows_hardware_identifiers(self) -> tuple[str, ...]:
+        """Raw firmware identifiers from CIM, probed at most once per vault object."""
+        cached: tuple[str, ...] | None = getattr(self, "_cim_identifiers", None)
+        if cached is not None:
+            return cached
+        identifiers: tuple[str, ...] = ()
         powershell = self._powershell_path()
         if powershell is not None:
             command = (
@@ -171,28 +243,67 @@ class Vault:
                     check=False,
                 )
                 if result.returncode == 0:
-                    for part in result.stdout.strip().split("|"):
-                        identifier = part.strip()
-                        if not identifier:
-                            continue
-                        if reject_garbage and _is_garbage_identifier(identifier):
-                            continue
-                        if not reject_garbage and identifier == "FFFFFFFF":
-                            continue
-                        identifiers.append(identifier.encode("utf-8"))
+                    identifiers = tuple(result.stdout.strip().split("|"))
             except (OSError, subprocess.SubprocessError):
                 pass
+        self._cim_identifiers = identifiers
+        return identifiers
 
-        identifiers.append(uuid.getnode().to_bytes(6, "big"))
-        system_info = f"{platform.machine()}-{platform.processor()}".encode()
-        hostname = platform.node().encode("utf-8")
-        combined = b"|".join(identifiers) + hostname + system_info
+    @staticmethod
+    def _usable_identifiers(raw: tuple[str, ...], reject_garbage: bool) -> list[bytes]:
+        usable: list[bytes] = []
+        for part in raw:
+            identifier = part.strip()
+            if not identifier:
+                continue
+            if reject_garbage and _is_garbage_identifier(identifier):
+                continue
+            if not reject_garbage and identifier == "FFFFFFFF":
+                continue
+            usable.append(identifier.encode("utf-8"))
+        return usable
+
+    @staticmethod
+    def _derive_device_seed(material: bytes) -> bytes:
         return HKDF(
             algorithm=hashes.SHA3_512(),
             length=64,
             salt=b"GodsHands-machine-salt-v2",
             info=b"GodsHands-v1-machine-seed",
-        ).derive(combined)
+        ).derive(material)
+
+    def _get_machine_id(self, reject_garbage: bool = True) -> bytes:
+        """Stable device seed from firmware and OS identifiers.
+
+        Hostnames and network adapters are excluded because they change on
+        ordinary machines; the adapter address is used only when the device
+        exposes no other identifier.
+        """
+        identifiers = self._usable_identifiers(
+            self._windows_hardware_identifiers(), reject_garbage
+        )
+        for probe in (self._read_linux_machine_id, self._read_macos_uuid):
+            identifier = probe()
+            if identifier is not None:
+                identifiers.append(identifier)
+        if not identifiers:
+            identifiers.append(uuid.getnode().to_bytes(6, "big"))
+        system_info = f"{platform.machine()}-{platform.processor()}".encode()
+        return self._derive_device_seed(b"|".join(identifiers) + system_info)
+
+    def _get_legacy_v2_machine_id(self, reject_garbage: bool = True) -> bytes:
+        """The exact v0.1.0 seed: firmware IDs, adapter address and hostname.
+
+        It only authenticates vaults written by v0.1.0 and earlier and recovers
+        their soft-lock keys; new writes never use it.
+        """
+        identifiers = self._usable_identifiers(
+            self._windows_hardware_identifiers(), reject_garbage
+        )
+        identifiers.append(uuid.getnode().to_bytes(6, "big"))
+        hostname = platform.node().encode("utf-8")
+        system_info = f"{platform.machine()}-{platform.processor()}".encode()
+        return self._derive_device_seed(b"|".join(identifiers) + hostname + system_info)
 
     @staticmethod
     def _get_legacy_machine_id() -> bytes:
@@ -444,10 +555,10 @@ class Vault:
         canonical = json.dumps(clean, sort_keys=True, separators=(",", ":"))
         return _hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    def _load_raw(self) -> dict[str, Any]:
-        """Load, authenticate, and structurally validate the vault fail-closed."""
+    def _read_document(self) -> tuple[dict[str, Any], Any] | None:
+        """Parse the vault without authenticating it; ``None`` when it is absent."""
         if not self.file_path.exists():
-            return {"schema": self.SCHEMA, "items": {}}
+            return None
         try:
             if self.file_path.stat().st_size == 0:
                 raise VaultError(
@@ -461,12 +572,17 @@ class Vault:
             raise VaultError(f"Vault file is corrupted or unreadable: {exc}") from exc
         if not isinstance(document, dict):
             raise VaultError("Invalid vault format: root must be a JSON object.")
-
-        stored_hmac = document.get("_hmac")
         data = {key: value for key, value in document.items() if key != "_hmac"}
-        items = data.get("items")
+        return data, document.get("_hmac")
+
+    def _load_raw(self) -> dict[str, Any]:
+        """Load, authenticate, and structurally validate the vault fail-closed."""
+        document = self._read_document()
+        if document is None:
+            return {"schema": self.SCHEMA, "items": {}}
+        data, stored_hmac = document
         if stored_hmac is None:
-            if items:
+            if data.get("items"):
                 raise VaultError(
                     "Vault integrity verification failed: unsigned non-empty vault."
                 )
@@ -478,21 +594,26 @@ class Vault:
                 raise ValueError("Incorrect HMAC length")
         except ValueError as exc:
             raise VaultError("Vault integrity tag must be 32 bytes of hex.") from exc
-
-        computed = self._compute_vault_hmac(data)
-        if not _hmac.compare_digest(computed, stored_hmac):
-            # v5/v6 compatibility for machines whose OEM placeholder filtering changed.
-            unfiltered_seed = self._get_machine_id(reject_garbage=False)
-            unfiltered_key = self._integrity_key(unfiltered_seed)
-            fallback = self._compute_hmac_with_key(data, unfiltered_key)
-            if _hmac.compare_digest(fallback, stored_hmac):
-                self._machine_seed = unfiltered_seed
-                self._vault_integrity_key = unfiltered_key
-            else:
-                raise VaultError(
-                    "Vault integrity check failed; the file changed or belongs to a different device."
-                )
+        self._authenticate(data, stored_hmac)
         return self._validate_document(data)
+
+    def _authenticate(self, data: Mapping[str, Any], stored_hmac: str) -> None:
+        """Verify the metadata tag with the stable seed or a v0.1.0 seed.
+
+        A vault signed with a v0.1.0 seed is accepted as is; the next write
+        re-signs it with the stable seed. Nothing is written here.
+        """
+        if _hmac.compare_digest(self._compute_vault_hmac(data), stored_hmac):
+            return
+        for reject_garbage in (True, False):
+            seed = self._get_legacy_v2_machine_id(reject_garbage=reject_garbage)
+            tag = self._compute_hmac_with_key(data, self._integrity_key(seed))
+            if _hmac.compare_digest(tag, stored_hmac):
+                self._machine_seed = seed
+                return
+        raise VaultIntegrityError(
+            "Vault integrity check failed; the file changed or belongs to a different device."
+        )
 
     def _save_raw(
         self, payload: Mapping[str, Any], *, sealing_deadline: float | None = None
@@ -555,11 +676,17 @@ class Vault:
     # -- key derivation and file format ------------------------------------
 
     def _derive_key_simple(
-        self, unlock_timestamp: float, *, version: int = 2, legacy_machine: bool = False
+        self,
+        unlock_timestamp: float,
+        *,
+        version: int = 2,
+        legacy_machine: bool = False,
+        machine_seed: bytes | None = None,
     ) -> bytes:
-        machine_seed = (
-            self._get_legacy_machine_id() if legacy_machine else self._machine_seed
-        )
+        if machine_seed is None:
+            machine_seed = (
+                self._get_legacy_machine_id() if legacy_machine else self._machine_seed
+            )
         salt = machine_seed + str(unlock_timestamp).encode("utf-8")
         kdf = PBKDF2HMAC(
             algorithm=hashes.SHA256(), length=32, salt=salt, iterations=500_000
@@ -616,6 +743,78 @@ class Vault:
         except Exception:
             destination.unlink(missing_ok=True)
             raise
+
+    @staticmethod
+    def _file_identity(path: Path) -> tuple[int, int, int, int]:
+        status = path.stat()
+        return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+
+    @staticmethod
+    def _check_wipeable(requested: Path, source: Path) -> None:
+        """Refuse, before locking, a wipe that would reach more than this file."""
+        if requested.is_symlink():
+            raise ValueError(
+                "Refusing to wipe through a symbolic link; pass the file itself."
+            )
+        if source.stat().st_nlink > 1:
+            raise ValueError(
+                "The source file has other hard links; wiping it would destroy them too."
+            )
+        if not os.access(source, os.W_OK):
+            raise ValueError("The source file is read-only, so it cannot be wiped.")
+
+    def _wipe_source(self, source: Path, expected: tuple[int, int, int, int]) -> None:
+        """Wipe a committed lock's source unless it changed after encryption began."""
+        try:
+            unchanged = self._file_identity(source) == expected
+        except OSError as exc:
+            raise VaultError(
+                f"The lock was created, but the source could not be re-checked, so it was not wiped: {exc}"
+            ) from exc
+        if not unchanged:
+            raise VaultError(
+                "The lock was created, but the source changed after encryption began, so it was not wiped."
+            )
+        self._shred_file(source)
+
+    @staticmethod
+    def _shred_file(path: Path) -> None:
+        """Overwrite a file in place, then delete it. Best effort only.
+
+        SSD wear levelling, copy-on-write or journaling filesystems, snapshots,
+        backups and sync clients can keep earlier copies that this cannot reach.
+        """
+        target = Path(path).resolve()
+        if not target.is_file():
+            return
+        try:
+            size = target.stat().st_size
+            if size > 0:
+                with open(target, "r+b") as stream:
+                    # Pass 1: Cryptographic pseudorandom overwrite
+                    remaining = size
+                    while remaining > 0:
+                        chunk = min(remaining, 1024 * 1024)
+                        stream.write(os.urandom(chunk))
+                        remaining -= chunk
+                    stream.flush()
+                    os.fsync(stream.fileno())
+
+                    # Pass 2: Zero overwrite
+                    stream.seek(0)
+                    zero_buf = b"\0" * min(size, 1024 * 1024)
+                    remaining = size
+                    while remaining > 0:
+                        chunk = min(remaining, len(zero_buf))
+                        stream.write(zero_buf[:chunk])
+                        remaining -= chunk
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            target.unlink()
+        except OSError as exc:
+            raise VaultError(
+                f"The lock was created, but the source file could not be wiped: {exc}"
+            ) from exc
 
     def _stream_decrypt_file(
         self, source: Path, destination: Path, file_key: bytes
@@ -682,9 +881,36 @@ class Vault:
             except FileExistsError as exc:
                 raise VaultError(f"Destination already exists: {destination}") from exc
             except OSError as exc:
-                raise VaultError(
-                    f"Could not atomically create the output without overwriting it: {exc}"
-                ) from exc
+                if destination.exists() or destination.is_symlink():
+                    raise VaultError(
+                        f"Destination already exists: {destination}"
+                    ) from exc
+                is_unsupported = (
+                    getattr(exc, "errno", None) in _LINK_FALLBACK_ERRNOS
+                    or getattr(exc, "winerror", None) in _LINK_FALLBACK_WINERRORS
+                )
+                if not is_unsupported:
+                    raise VaultError(
+                        f"Could not atomically create the output without overwriting it: {exc}"
+                    ) from exc
+                try:
+                    with (
+                        open(destination, "xb") as out_final,
+                        open(temp_path, "rb") as in_temp,
+                    ):
+                        while chunk := in_temp.read(self.CHUNK_SIZE):
+                            out_final.write(chunk)
+                        out_final.flush()
+                        os.fsync(out_final.fileno())
+                except FileExistsError as dest_exc:
+                    raise VaultError(
+                        f"Destination already exists: {destination}"
+                    ) from dest_exc
+                except OSError as copy_exc:
+                    destination.unlink(missing_ok=True)
+                    raise VaultError(
+                        f"Could not atomically create the output without overwriting it: {copy_exc}"
+                    ) from copy_exc
             temp_path.unlink()
             temp_path = None
         finally:
@@ -694,11 +920,28 @@ class Vault:
     # -- record key resolution ---------------------------------------------
 
     @staticmethod
-    def _fernet_unwrap(token: str, key: bytes) -> bytes:
+    def _try_fernet(token: str, key: bytes) -> bytes | None:
         try:
             return Fernet(key).decrypt(token.encode("utf-8"))
-        except (InvalidToken, ValueError, TypeError) as exc:
-            raise VaultError("Wrapped key authentication failed.") from exc
+        except (InvalidToken, ValueError, TypeError):
+            return None
+
+    def _soft_lock_seeds(self) -> list[bytes]:
+        """Device seeds that may have derived a soft-lock key here, likeliest first.
+
+        Soft-lock keys stay bound to the seed that created them, which need not
+        be the seed currently signing the vault metadata.
+        """
+        seeds: list[bytes] = []
+        for seed in (
+            self._machine_seed,
+            self._get_machine_id(),
+            self._get_legacy_v2_machine_id(reject_garbage=True),
+            self._get_legacy_v2_machine_id(reject_garbage=False),
+        ):
+            if seed not in seeds:
+                seeds.append(seed)
+        return seeds
 
     def _simple_key(self, item: Mapping[str, Any]) -> bytes:
         unlock_timestamp = float(item["unlock_timestamp"])
@@ -708,26 +951,41 @@ class Vault:
                 "This is a soft lock and its local timer has not expired.",
                 unlock_timestamp - now,
             )
+        seeds = self._soft_lock_seeds()
 
         if isinstance(item.get("wrapped_dek_simple"), str):
-            key = self._derive_key_simple(unlock_timestamp, version=2)
-            return self._fernet_unwrap(item["wrapped_dek_simple"], key)
+            for seed in seeds:
+                key = self._derive_key_simple(
+                    unlock_timestamp, version=2, machine_seed=seed
+                )
+                dek = self._try_fernet(item["wrapped_dek_simple"], key)
+                if dek is not None:
+                    return dek
+            raise VaultError("Wrapped key authentication failed.")
 
         wrapped = item.get("wrapped_file_key") or item.get("wrapped_dek")
         if isinstance(wrapped, str):
-            for legacy_machine in (True, False):
+            for seed in (self._get_legacy_machine_id(), *seeds):
                 key = self._derive_key_simple(
-                    unlock_timestamp, version=1, legacy_machine=legacy_machine
+                    unlock_timestamp, version=1, machine_seed=seed
                 )
-                try:
-                    return Fernet(key).decrypt(wrapped.encode("utf-8"))
-                except (InvalidToken, ValueError, TypeError):
-                    continue
+                dek = self._try_fernet(wrapped, key)
+                if dek is not None:
+                    return dek
             raise VaultError(
                 "Legacy soft-lock key could not be recovered on this device."
             )
 
-        # Pre-envelope text entries used the derived key directly.
+        # Pre-envelope text entries used the derived key directly; the secret
+        # itself identifies the seed. Otherwise reveal reports the failure.
+        secret = item.get("secret_enc")
+        if isinstance(secret, str):
+            for seed in seeds:
+                key = self._derive_key_simple(
+                    unlock_timestamp, version=1, machine_seed=seed
+                )
+                if self._try_fernet(secret, key) is not None:
+                    return key
         return self._derive_key_simple(unlock_timestamp, version=1)
 
     def _tlock_key(self, item: Mapping[str, Any]) -> tuple[bytes, bytes | None]:
@@ -970,16 +1228,27 @@ class Vault:
         src_path: Path,
         original_filename: str,
         days: float,
+        *,
+        wipe_source: bool = False,
     ) -> dict[str, Any]:
-        """Encrypt a file in bounded memory, then atomically add its metadata."""
+        """Encrypt a file in bounded memory, then atomically add its metadata.
+
+        With ``wipe_source`` the source is overwritten and deleted (best effort)
+        only after the lock commits, and only if it did not change meanwhile.
+        """
         name = self._normalize_name(name)
         days = self._validate_duration(days)
-        source = Path(src_path).expanduser().resolve()
+        requested = Path(src_path).expanduser()
+        source = requested.resolve()
         if not source.is_file():
             raise FileNotFoundError(f"Source file not found: {src_path}")
         safe_filename = Path(str(original_filename)).name
         if not safe_filename or safe_filename in {".", ".."}:
             raise ValueError("Original filename is invalid.")
+        expected_source: tuple[int, int, int, int] | None = None
+        if wipe_source:
+            self._check_wipeable(requested, source)
+            expected_source = self._file_identity(source)
 
         file_key = os.urandom(32)
         enc_id = str(uuid.uuid4())
@@ -1021,6 +1290,9 @@ class Vault:
         except Exception:
             staged_payload.unlink(missing_ok=True)
             raise
+
+        if expected_source is not None:
+            self._wipe_source(source, expected_source)
 
         return {
             "name": name,
@@ -1148,6 +1420,26 @@ class Vault:
                     f"Metadata was removed, but encrypted payload cleanup failed: {exc}"
                 ) from exc
         return True
+
+    def rebind_device(self) -> bool:
+        """Re-sign a vault whose device binding does not verify on this computer.
+
+        Use only on explicit request, after moving a vault or a change to this
+        computer's hardware identity. This single rewrite skips the metadata tag;
+        the document must still be a valid schema-7 vault, and every entry keeps
+        its own authentication. Returns ``False`` when nothing needed re-signing.
+        """
+        with self._exclusive_lock():
+            try:
+                self._load_raw()
+                return False
+            except VaultIntegrityError:
+                pass
+            document = self._read_document()
+            if document is None:
+                return False
+            self._save_raw(self._validate_document(document[0]))
+            return True
 
     def reset(self) -> None:
         """Clear the vault and its referenced payloads, without overwriting source files."""

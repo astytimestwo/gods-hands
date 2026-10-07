@@ -11,10 +11,20 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
-from .vault_logic import Vault, VaultError, VaultLockedError, VaultOfflineError
+from .vault_logic import (
+    Vault,
+    VaultError,
+    VaultIntegrityError,
+    VaultLockedError,
+    VaultOfflineError,
+)
 
 vault: Vault | None = None
 _MAX_STDIN_BYTES = Vault.MAX_SECRET_BYTES
+_WIPE_CAVEAT = (
+    "best effort: SSDs, copy-on-write filesystems, snapshots, backups "
+    "and sync clients may keep earlier copies"
+)
 
 
 def _get_vault() -> Vault:
@@ -35,6 +45,17 @@ def _safe_print(*values: object, file: TextIO | None = None, **kwargs: Any) -> N
         encoding = getattr(file, "encoding", None) or "utf-8"
         escaped = text.encode(encoding, errors="backslashreplace").decode(encoding)
         print(escaped, file=file, **kwargs)
+
+
+def _report_error(exc: BaseException) -> None:
+    _safe_print(f"ERROR: {exc}", file=sys.stderr)
+    if isinstance(exc, VaultIntegrityError):
+        _safe_print(
+            "If you moved this vault from another computer, or this computer's "
+            "hardware identity changed, rerun with --allow-device-migration to "
+            "re-sign it here.",
+            file=sys.stderr,
+        )
 
 
 def format_time(seconds: float) -> str:
@@ -60,7 +81,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
     try:
         locks = _get_vault().get_all_locks()
     except VaultError as exc:
-        _safe_print(f"ERROR: {exc}", file=sys.stderr)
+        _report_error(exc)
         return 1
     if not locks:
         _safe_print("God's Hands is empty. No active time-locks.")
@@ -130,32 +151,50 @@ def cmd_lock(args: argparse.Namespace) -> int:
         _safe_print(f"OFFLINE: {exc}", file=sys.stderr)
         return 4
     except (VaultError, ValueError, OSError) as exc:
-        _safe_print(f"ERROR: {exc}", file=sys.stderr)
+        _report_error(exc)
     return 1
 
 
 def cmd_lock_file(args: argparse.Namespace) -> int:
     source = Path(args.path).expanduser()
+    shred = getattr(args, "shred", False)
+    if shred and not getattr(args, "yes", False) and sys.stdin.isatty():
+        prompt = (
+            f"After locking, {source.name!r} will be overwritten and deleted "
+            f"({_WIPE_CAVEAT}). Proceed? [y/N]: "
+        )
+        try:
+            confirm = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            _safe_print("\nLocking cancelled.", file=sys.stderr)
+            return 1
+        if confirm not in ("y", "yes"):
+            _safe_print("Locking cancelled.")
+            return 0
     try:
         result = _get_vault().lock_large(
             args.name,
             source,
             source.name,
             args.minutes / (24 * 60),
+            wipe_source=shred,
         )
+        shred_msg = " and wiped the source file" if shred else ""
         if result["mode"] == "tlock":
             _safe_print(
                 f"SUCCESS: sealed {source.name!r} as {result['name']!r} to "
-                f"verified quicknet round #{result['target_round']}."
+                f"verified quicknet round #{result['target_round']}{shred_msg}."
             )
         else:
-            _safe_print(f"SUCCESS: created soft file lock {result['name']!r}.")
+            _safe_print(
+                f"SUCCESS: created soft file lock {result['name']!r}{shred_msg}."
+            )
         return 0
     except VaultOfflineError as exc:
         _safe_print(f"OFFLINE: {exc}", file=sys.stderr)
         return 4
     except (VaultError, ValueError, OSError) as exc:
-        _safe_print(f"ERROR: {exc}", file=sys.stderr)
+        _report_error(exc)
     return 1
 
 
@@ -210,18 +249,29 @@ def cmd_unlock(args: argparse.Namespace) -> int:
         _safe_print(f"OFFLINE: {exc}", file=sys.stderr)
         return 4
     except (FileNotFoundError, VaultError, ValueError, OSError) as exc:
-        _safe_print(f"ERROR: {exc}", file=sys.stderr)
+        _report_error(exc)
     return 1
 
 
 def cmd_delete(args: argparse.Namespace) -> int:
     try:
+        confirmed = getattr(args, "yes", False)
+        if not confirmed and sys.stdin.isatty():
+            prompt = f"Are you sure you want to permanently delete entry {args.name!r} and any encrypted payload? [y/N]: "
+            try:
+                confirm = input(prompt).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                _safe_print("\nDeletion cancelled.", file=sys.stderr)
+                return 1
+            if confirm not in ("y", "yes"):
+                _safe_print("Deletion cancelled.")
+                return 0
         if not _get_vault().delete_lock(args.name):
             raise FileNotFoundError(f"Entry {args.name!r} not found.")
         _safe_print(f"SUCCESS: removed entry {args.name!r} and its encrypted payload.")
         return 0
     except (FileNotFoundError, VaultError, ValueError, OSError) as exc:
-        _safe_print(f"ERROR: {exc}", file=sys.stderr)
+        _report_error(exc)
         return 1
 
 
@@ -239,6 +289,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--vault",
         metavar="PATH",
         help="Use a specific vault file instead of the per-user default.",
+    )
+    parser.add_argument(
+        "--allow-device-migration",
+        action="store_true",
+        help=(
+            "Re-sign a vault whose device binding does not verify on this computer "
+            "(after moving it here or a hardware identity change), then run the command."
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -267,6 +325,19 @@ def build_parser() -> argparse.ArgumentParser:
     file_parser.add_argument(
         "minutes", type=float, help="Positive lock duration in minutes"
     )
+    file_parser.add_argument(
+        "--shred",
+        "--wipe-source",
+        dest="shred",
+        action="store_true",
+        help=f"After the lock commits, overwrite and delete the source file ({_WIPE_CAVEAT}).",
+    )
+    file_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Skip the --shred confirmation prompt.",
+    )
     file_parser.set_defaults(handler=cmd_lock_file)
 
     unlock_parser = subparsers.add_parser("unlock", help="Reveal a released entry")
@@ -282,6 +353,19 @@ def build_parser() -> argparse.ArgumentParser:
         "delete", help="Remove an entry and encrypted payload"
     )
     delete_parser.add_argument("name", help="Name of the entry")
+    delete_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Confirm deletion without interactive prompt.",
+    )
+    delete_parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        dest="yes",
+        help="Alias for --yes.",
+    )
     delete_parser.set_defaults(handler=cmd_delete)
     return parser
 
@@ -292,9 +376,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         vault = Vault(file_path=args.vault) if args.vault else Vault()
+        if args.allow_device_migration and vault.rebind_device():
+            _safe_print(
+                "NOTICE: re-signed the vault for this computer; its previous "
+                "device binding could not be verified.",
+                file=sys.stderr,
+            )
         return int(args.handler(args))
     except (VaultError, OSError, ValueError) as exc:
-        _safe_print(f"ERROR: {exc}", file=sys.stderr)
+        _report_error(exc)
         return 1
     except (KeyboardInterrupt, EOFError):
         _safe_print("Cancelled.", file=sys.stderr)

@@ -17,6 +17,8 @@ git diff --check
 
 Tests use synthetic payloads and published Quicknet vectors without relay access by default. The separate manual/scheduled live smoke test uses a temporary vault. Never test against personal vaults. Run checks with permission to create temporary files; fixture setup failures are not passing results.
 
+Modules named `tests/test_vault*.py` receive the offline relay fixture from `tests/conftest.py` automatically. Other modules must stub `DrandClient` themselves, as `tests/test_gui_service.py` does. To prove a change stays offline, run the suite with `HTTPS_PROXY=http://127.0.0.1:9`; any relay access then fails.
+
 ## Desktop development
 
 The CLI-only installation stays supported. Use `python -m pip install -e ".[dev,gui]"` for native desktop development. See [GUI.md](docs/GUI.md) for platform prerequisites, architecture and privacy boundaries.

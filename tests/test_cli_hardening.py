@@ -187,3 +187,77 @@ def test_removed_options_are_rejected(flag):
     with pytest.raises(SystemExit) as exc:
         cli.build_parser().parse_args(["lock", "note", "1", flag])
     assert exc.value.code == 2
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.fixture
+def terminal(fake, monkeypatch):
+    """An interactive session whose answers are recorded and scripted."""
+    session = {"prompts": [], "answer": ""}
+    monkeypatch.setattr(cli.sys, "stdin", Terminal())
+
+    def answer(prompt):
+        session["prompts"].append(prompt)
+        if isinstance(session["answer"], BaseException):
+            raise session["answer"]
+        return session["answer"]
+
+    monkeypatch.setattr("builtins.input", answer)
+    return session
+
+
+@pytest.mark.parametrize("answer", ["", "n", "no", "maybe"])
+def test_delete_at_a_terminal_cancels_unless_confirmed(fake, terminal, answer, capsys):
+    terminal["answer"] = answer
+    fake.delete_lock = lambda name: pytest.fail("deleted without confirmation")
+    assert cli.main(["delete", "note"]) == 0
+    assert "Deletion cancelled" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", ["y", "YES"])
+def test_delete_at_a_terminal_proceeds_when_confirmed(fake, terminal, answer, capsys):
+    terminal["answer"] = answer
+    assert cli.main(["delete", "note"]) == 0
+    assert "SUCCESS: removed entry 'note'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["-y", "--yes", "-f", "--force"])
+def test_delete_confirmation_flags_skip_the_prompt(fake, terminal, flag):
+    assert cli.main(["delete", "note", flag]) == 0
+    assert terminal["prompts"] == []
+
+
+def test_lock_file_wipe_prompt_cancels_without_locking(fake, terminal, capsys):
+    terminal["answer"] = "n"
+    fake.lock_large = lambda *a, **k: pytest.fail("locked after cancellation")
+    assert cli.main(["lock-file", "note", "source.pdf", "10", "--shred"]) == 0
+    assert "best effort" in terminal["prompts"][0]
+    assert "Locking cancelled" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv", [["delete", "note"], ["lock-file", "note", "source.pdf", "10", "--shred"]]
+)
+@pytest.mark.parametrize("interrupt", [EOFError(), KeyboardInterrupt()])
+def test_interrupted_confirmation_changes_nothing(
+    fake, terminal, argv, interrupt, capsys
+):
+    terminal["answer"] = interrupt
+    fake.delete_lock = lambda name: pytest.fail("deleted after an interrupted prompt")
+    fake.lock_large = lambda *a, **k: pytest.fail("locked after an interrupted prompt")
+    assert cli.main(argv) == 1
+    assert "cancelled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [["--shred", "-y"], ["--wipe-source", "--yes"]])
+def test_lock_file_wipe_with_yes_skips_prompt(fake, terminal, flags, capsys):
+    calls = []
+    fake.lock_large = lambda *a, **k: calls.append(k) or FakeVault.lock(fake)
+    assert cli.main(["lock-file", "note", "source.pdf", "10", *flags]) == 0
+    assert terminal["prompts"] == []
+    assert calls == [{"wipe_source": True}]
+    assert "wiped the source file" in capsys.readouterr().out

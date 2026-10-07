@@ -48,11 +48,15 @@ gods-hands lock-file document "/path/to/document.pdf" 10
 gods-hands unlock private-note
 gods-hands unlock document --output "/path/to/recovered.pdf"
 gods-hands delete private-note
+gods-hands lock-file document "/path/to/document.pdf" 10 --shred
+gods-hands --allow-device-migration list
 ```
 
 Durations are positive minutes, at most 1,825 days. Selection rounds upward and includes a 30-second sealing margin. Creation requires two corroborating HTTPS relays; initial reveal requires an available verified signature. Successful reveal caches the public signature for offline use. A countdown reaching zero does not prove release material is available.
 
-Secrets use a hidden prompt or stdin, never positional arguments. Source files remain untouched. Reveal destinations are never overwritten. Local ciphertext can be deleted at any time; there is no anti-deletion guarantee.
+Secrets use a hidden prompt or stdin, never positional arguments. Source files remain untouched unless you pass `--shred`, which overwrites and deletes the source only after the lock commits. It refuses symbolic links and hard-linked or read-only files before locking, and keeps a source that changed while it was being locked. Overwriting is best effort: SSDs, copy-on-write filesystems, snapshots, backups and sync clients may keep earlier copies. Reveal destinations are never overwritten. Local ciphertext can be deleted at any time; there is no anti-deletion guarantee.
+
+At a terminal, `delete` and `lock-file --shred` ask for confirmation; `--yes` (or `delete --force`) skips the prompt. Non-interactive runs, such as scripts and pipes, do not prompt.
 
 Text `unlock` deliberately writes recovered plaintext to stdout. Run it only in a trusted terminal or pipeline; terminal recording, shell transcripts, redirection and captured job logs can retain that plaintext.
 
@@ -64,7 +68,9 @@ Storage defaults to `%LOCALAPPDATA%/GodsHands` on Windows and `$XDG_DATA_HOME/Go
 
 Timelock security assumes honest sealing, secure randomness, the pinned Quicknet threshold and cryptography, and sufficiently fresh corroborating relays. Administrators can capture plaintext during sealing, retain originals, modify code, or delete ciphertext. There is no early-release backdoor.
 
-Device-derived metadata HMACs detect corruption and wrong-device use through this application. They do not cryptographically bind drand data keys to hardware. Administrators can reproduce these keys; device changes may prevent normal recovery. After release, anyone holding ciphertext and its public signature can decrypt by bypassing the metadata gate.
+Device-derived metadata HMACs detect corruption and wrong-device use through this application. They do not cryptographically bind drand data keys to hardware. Administrators can reproduce these keys. After release, anyone holding ciphertext and its public signature can decrypt by bypassing the metadata gate.
+
+The device seed comes from firmware and operating-system identifiers, not the hostname or network adapters; the adapter address is used only when a computer exposes nothing else. After moving a vault to another computer, or a hardware identity change, run one command with `--allow-device-migration` to re-sign it there. That single rewrite skips the metadata check, so use it only for a vault you trust; entries keep their own authentication. Legacy soft locks can only be revealed on the computer that created them.
 
 The bundle is project-specific, not official tle/age wire format. Python cannot guarantee constant-time pairing arithmetic or secure secret-memory erasure. Network continuity and post-quantum security are not guaranteed.
 
@@ -73,6 +79,8 @@ The bundle is project-specific, not official tle/age wire format. Python cannot 
 Only schema 7 is supported, including reveal of existing soft locks. New entries always use drand. Schema 5/6 and NIST runtime support are removed; recover old entries with a trusted earlier version before upgrading. Historical tlock-v1 bundles used the wrong hash domain and cannot be recovered with genuine Quicknet signatures. Unsupported vaults are never automatically converted or deleted.
 
 The old `--permanent` option and Python parameter are removed. Existing flags are ignored and stripped on the next write.
+
+Vaults written by v0.1.0, which bound metadata to the hostname and a network adapter, open unchanged. Their next write re-signs them with the stable device seed, after which v0.1.0 reports a different device. Back up the vault directory before upgrading if you might go back.
 
 ## Development
 

@@ -349,7 +349,9 @@ def test_machine_seed_probe_failures_are_deterministic(monkeypatch):
         "run",
         lambda *a, **k: (_ for _ in ()).throw(OSError("not available")),
     )
-    assert obj._get_machine_id() == obj._get_machine_id()
+    assert (
+        Vault.__new__(Vault)._get_machine_id() == Vault.__new__(Vault)._get_machine_id()
+    )
     assert len(obj._get_legacy_machine_id()) == 64
 
 
