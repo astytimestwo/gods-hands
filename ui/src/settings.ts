@@ -12,7 +12,7 @@ namespace GH {
     const networkSection = el('section', 'settings-section'); networkSection.append(el('h3', 'section-label', 'Network & verification'));
     const networkResult = el('div'); const check = button('Check Quicknet', () => {
       check.disabled = true; networkResult.textContent = 'Contacting and verifying relay responses…';
-      void call<Network>('network_status').then(value => { network = value; drawNetwork(); if (!modal.root.isConnected) onSaved(saved, network); }).catch(error => networkResult.replaceChildren(problemPanel(failure(error)))).finally(() => { check.disabled = false; });
+      void call<Network>('network_status').then(value => { network = value; drawNetwork(); if (!modal.root.isConnected) onSaved(saved, network); }).catch(error => networkResult.replaceChildren(problemPanel(failure(error)))).finally(() => { check.disabled = false; if (document.activeElement === document.body && modal.root.isConnected) check.focus(); });
     }, 'secondary', 'refresh');
     const drawNetwork = () => {
       networkResult.replaceChildren(el('p', 'network-result', network.state === 'reachable' ? 'Quicknet reachable · verified' : network.state === 'unavailable' ? 'Network unavailable' : 'Not checked this session'));

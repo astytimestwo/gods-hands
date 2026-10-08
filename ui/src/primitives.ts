@@ -49,7 +49,7 @@ namespace GH {
   }
   export function badge(state: ItemState): HTMLElement {
     const node = el('span', `status-badge state-${state.toLowerCase()}`);
-    node.append(el('span', 'state-mark', ['READY', 'REVEALED'].includes(state) ? '✓' : state === 'UNSUPPORTED' || state === 'CORRUPTED' ? '!' : '·'), el('span', '', STATE_LABELS[state]));
+    node.append(el('span', 'state-dot'), el('span', 'state-label', STATE_LABELS[state]));
     return node;
   }
   export function detailPair(label: string, value: string, mono = false): HTMLElement {
@@ -72,21 +72,25 @@ namespace GH {
       this.panel.classList.toggle('wide', wide); this.panel.setAttribute('role', 'dialog'); this.panel.setAttribute('aria-modal', 'true');
       const titleNode = el('h2', '', title); titleNode.id = `dialog-${++controlId}`; this.panel.setAttribute('aria-labelledby', titleNode.id);
       const header = el('header', 'modal-header'); const headings = el('div'); headings.append(titleNode);
-      if (description) headings.append(el('p', 'muted', description));
+      if (description) headings.append(el('p', 'modal-eyebrow', description));
       header.append(headings, iconButton('Close dialog', 'close', () => this.close()));
       this.panel.append(header, this.body, this.footer); this.root.append(this.panel); document.body.append(this.root);
-      this.root.addEventListener('keydown', event => {
-        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.close(); }
-        if (event.key === 'Tab') {
-          const nodes = this.focusable(); const first = nodes[0]; const last = nodes[nodes.length - 1];
-          if (!first) { event.preventDefault(); return; }
-          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-        }
-      });
+      // Listen on the document: a control disabled while busy drops focus to <body>,
+      // and the dialog must still close on Escape and keep Tab inside it.
+      document.addEventListener('keydown', this.onKeydown); this.onClose(() => document.removeEventListener('keydown', this.onKeydown));
       this.root.addEventListener('pointerdown', event => { if (event.target === this.root) this.close(); });
       window.setTimeout(() => this.focusable()[1]?.focus(), 0);
     }
+    private readonly onKeydown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.close(); }
+      if (event.key === 'Tab') {
+        const nodes = this.focusable(); const first = nodes[0]; const last = nodes[nodes.length - 1];
+        if (!first) { event.preventDefault(); return; }
+        const inside = this.panel.contains(document.activeElement);
+        if (event.shiftKey && (!inside || document.activeElement === first)) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && (!inside || document.activeElement === last)) { event.preventDefault(); first.focus(); }
+      }
+    };
     private focusable(): HTMLElement[] { return Array.from(this.panel.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]')).filter(node => node.offsetParent !== null); }
     onClose(callback: () => void): void { this.cleanup.push(callback); }
     busy(value: boolean): void { this.allowClose = !value; this.panel.setAttribute('aria-busy', String(value)); }

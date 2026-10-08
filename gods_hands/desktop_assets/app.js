@@ -14,7 +14,7 @@
         UNSUPPORTED: 'Unsupported'
     };
     GH.defaults = {
-        theme: 'system',
+        theme: 'dark',
         density: 'comfortable',
         sort: 'time',
         descending: false,
@@ -334,10 +334,7 @@
     GH.select = select;
     function badge(state) {
         const node = el('span', `status-badge state-${state.toLowerCase()}`);
-        node.append(el('span', 'state-mark', [
-            'READY',
-            'REVEALED'
-        ].includes(state) ? '✓' : state === 'UNSUPPORTED' || state === 'CORRUPTED' ? '!' : '·'), el('span', '', GH.STATE_LABELS[state]));
+        node.append(el('span', 'state-dot'), el('span', 'state-label', GH.STATE_LABELS[state]));
         return node;
     }
     GH.badge = badge;
@@ -383,39 +380,42 @@
             const header = el('header', 'modal-header');
             const headings = el('div');
             headings.append(titleNode);
-            if (description) headings.append(el('p', 'muted', description));
+            if (description) headings.append(el('p', 'modal-eyebrow', description));
             header.append(headings, iconButton('Close dialog', 'close', ()=>this.close()));
             this.panel.append(header, this.body, this.footer);
             this.root.append(this.panel);
             document.body.append(this.root);
-            this.root.addEventListener('keydown', (event)=>{
-                if (event.key === 'Escape') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    this.close();
-                }
-                if (event.key === 'Tab') {
-                    const nodes = this.focusable();
-                    const first = nodes[0];
-                    const last = nodes[nodes.length - 1];
-                    if (!first) {
-                        event.preventDefault();
-                        return;
-                    }
-                    if (event.shiftKey && document.activeElement === first) {
-                        event.preventDefault();
-                        last.focus();
-                    } else if (!event.shiftKey && document.activeElement === last) {
-                        event.preventDefault();
-                        first.focus();
-                    }
-                }
-            });
+            document.addEventListener('keydown', this.onKeydown);
+            this.onClose(()=>document.removeEventListener('keydown', this.onKeydown));
             this.root.addEventListener('pointerdown', (event)=>{
                 if (event.target === this.root) this.close();
             });
             window.setTimeout(()=>this.focusable()[1]?.focus(), 0);
         }
+        onKeydown = (event)=>{
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                this.close();
+            }
+            if (event.key === 'Tab') {
+                const nodes = this.focusable();
+                const first = nodes[0];
+                const last = nodes[nodes.length - 1];
+                if (!first) {
+                    event.preventDefault();
+                    return;
+                }
+                const inside = this.panel.contains(document.activeElement);
+                if (event.shiftKey && (!inside || document.activeElement === first)) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }
+        };
         focusable() {
             return Array.from(this.panel.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]')).filter((node)=>node.offsetParent !== null);
         }
@@ -477,6 +477,12 @@
         document.documentElement.dataset.density = preferences.density;
     }
     GH.applyPreferences = applyPreferences;
+    const PRESET_DURATIONS = {
+        '10m': '10 minutes',
+        '1h': '1 hour',
+        '3d': '3 days',
+        '1w': '1 week'
+    };
     class TimePicker {
         element = el('section', 'time-picker');
         mode = 'duration';
@@ -486,11 +492,12 @@
         presets = el('div', 'time-presets');
         exactWrap;
         durationWrap;
+        choice = '1 hour';
         constructor(){
             this.duration.value = '1h';
             this.exact.step = '60';
             this.exact.min = this.localValue(new Date(Date.now() + 60000));
-            this.durationWrap = field('Duration', this.duration, 'm · minutes   h · hours   d · days   w · weeks');
+            this.durationWrap = field('Duration', this.duration, 'm minutes · h hours · d days · w weeks');
             this.exactWrap = field('Exact date and time', this.exact, `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
             this.exactWrap.hidden = true;
             const options = [
@@ -504,11 +511,11 @@
                 ],
                 [
                     'Tonight',
-                    ()=>this.chooseDate(0, 20)
+                    ()=>this.chooseDate(0, 20, 'Tonight')
                 ],
                 [
                     'Tomorrow',
-                    ()=>this.chooseDate(1, 9)
+                    ()=>this.chooseDate(1, 9, 'Tomorrow')
                 ],
                 [
                     '3 days',
@@ -522,6 +529,7 @@
                     'Exact time…',
                     ()=>{
                         this.mode = 'exact';
+                        this.choice = 'Exact time…';
                         this.exact.value ||= this.localValue(new Date(Date.now() + 86400000));
                         this.update();
                         this.exact.focus();
@@ -530,8 +538,14 @@
             ];
             for (const [label, action] of options)this.presets.append(button(label, action, 'preset'));
             this.element.append(el('h3', 'section-label', 'When should it become available?'), this.presets, this.durationWrap, this.exactWrap, this.explanation);
-            this.duration.addEventListener('input', ()=>this.update());
-            this.exact.addEventListener('input', ()=>this.update());
+            this.duration.addEventListener('input', ()=>{
+                this.choice = PRESET_DURATIONS[this.duration.value] ?? '';
+                this.update();
+            });
+            this.exact.addEventListener('input', ()=>{
+                this.choice = 'Exact time…';
+                this.update();
+            });
             this.update();
         }
         localValue(date) {
@@ -540,30 +554,24 @@
         }
         chooseDuration(value) {
             this.mode = 'duration';
+            this.choice = PRESET_DURATIONS[value];
             this.duration.value = value;
             this.update();
         }
-        chooseDate(days, hour) {
+        chooseDate(days, hour, label) {
             const date = new Date();
             date.setDate(date.getDate() + days);
             date.setHours(hour, 0, 0, 0);
             if (date.getTime() <= Date.now()) date.setDate(date.getDate() + 1);
             this.mode = 'exact';
+            this.choice = label;
             this.exact.value = this.localValue(date);
             this.update();
         }
         update() {
             this.exactWrap.hidden = this.mode !== 'exact';
             this.durationWrap.hidden = this.mode !== 'duration';
-            for (const child of Array.from(this.presets.children)){
-                const active = child.textContent === ({
-                    '10m': '10 minutes',
-                    '1h': '1 hour',
-                    '3d': '3 days',
-                    '1w': '1 week'
-                })[this.duration.value] && this.mode === 'duration';
-                child.setAttribute('aria-pressed', String(active));
-            }
+            for (const child of Array.from(this.presets.children))child.setAttribute('aria-pressed', String(child.textContent === this.choice));
             const request = this.request(false);
             if (!request) {
                 this.explanation.textContent = 'Choose a future time to see the resolved date.';
@@ -644,8 +652,11 @@
             'secret',
             'file'
         ]){
-            const choice = button(value === 'secret' ? 'Secret' : 'File', ()=>switchKind(value), 'type-choice', value === 'secret' ? 'note' : 'file');
+            const title = value === 'secret' ? 'Secret' : 'File';
+            const choice = button(title, ()=>switchKind(value), 'type-choice', value === 'secret' ? 'note' : 'file');
             choice.dataset.type = value;
+            choice.setAttribute('aria-label', title);
+            choice.append(el('span', 'choice-hint', value === 'secret' ? 'Text you type here' : 'A file on this device'));
             typeButtons.append(choice);
         }
         const drawFile = ()=>{
@@ -783,7 +794,7 @@
             }
         };
         form.append(typeButtons, field('Name', name), secretField, fileField, picker.element);
-        modal.body.append(form, review, progress, errors);
+        modal.body.append(errors, form, review, progress);
         drawFile();
         switchKind(initial);
         drawFormFooter();
@@ -903,6 +914,7 @@
                 errors.replaceChildren(problemPanel(failure(error)));
             } finally{
                 show.disabled = false;
+                if (document.activeElement === document.body && modal.root.isConnected) show.focus();
             }
         };
         const copyValue = async ()=>{
@@ -965,7 +977,7 @@
             const request = await call('prepare_delete', {
                 item_id: item.id
             });
-            const modal = new Modal(`Delete “${request.name}”?`);
+            const modal = new Modal(`Delete “${request.name}”?`, 'Permanent action');
             modal.body.append(el('p', '', 'This removes the local encrypted item. It cannot be recovered through God’s Hands afterward.'), el('p', 'muted', 'Original source files are not deleted.'));
             const errors = el('div');
             modal.body.append(errors);
@@ -1061,6 +1073,7 @@
                 if (!modal.root.isConnected) onSaved(saved, network);
             }).catch((error)=>networkResult.replaceChildren(problemPanel(failure(error)))).finally(()=>{
                 check.disabled = false;
+                if (document.activeElement === document.body && modal.root.isConnected) check.focus();
             });
         }, 'secondary', 'refresh');
         const drawNetwork = ()=>{
@@ -1103,6 +1116,28 @@
         modal.footer.append(button('Close', ()=>modal.close(), 'quiet'), save);
     }
     GH.openSettings = openSettings;
+    const FILTERS = [
+        [
+            'all',
+            'All'
+        ],
+        [
+            'locked',
+            'Locked'
+        ],
+        [
+            'ready',
+            'Ready'
+        ],
+        [
+            'secrets',
+            'Secrets'
+        ],
+        [
+            'files',
+            'Files'
+        ]
+    ];
     class VaultApplication {
         items = [];
         preferences = {
@@ -1120,11 +1155,13 @@
         inspector = el('aside', 'inspector');
         counter = el('span', 'item-count');
         footerStatus = el('span', 'footer-status', 'Local vault');
-        networkButton = button('Quicknet · not checked', ()=>this.settings(), 'network-button', 'network');
+        networkButton = button('Quicknet · not checked', ()=>this.settings(), 'network-button');
+        networkDot = el('span', 'status-dot');
+        localDot = el('span', 'status-dot dot-local');
         newButton = button('New lock', ()=>openNewLock(()=>{
                 void this.refresh();
             }), 'primary', 'plus');
-        filterButton = button('All items', ()=>this.filters(), 'filter-button', 'down');
+        filterGroup = el('div', 'filter-group');
         refreshButton = iconButton('Refresh vault', 'refresh', ()=>{
             void this.refresh();
         });
@@ -1137,9 +1174,7 @@
             this.root.className = 'app-shell';
             const header = el('header', 'app-header');
             const brand = el('div', 'brand');
-            const mark = el('div', 'brand-mark');
-            mark.append(icon('vault', 21));
-            brand.append(mark, el('h1', '', 'God’s Hands'));
+            brand.append(el('span', 'brand-mark'), el('h1', '', 'God’s Hands'), el('span', 'brand-tag', 'Time-lock vault'));
             const searchWrap = el('div', 'search-wrap');
             this.search.type = 'search';
             this.search.setAttribute('aria-label', 'Search vault by name');
@@ -1150,8 +1185,19 @@
             const toolbar = el('div', 'vault-toolbar');
             const title = el('div', 'vault-title');
             title.append(el('h2', '', 'Vault'), this.counter);
+            this.filterGroup.setAttribute('role', 'group');
+            this.filterGroup.setAttribute('aria-label', 'Filter items');
+            for (const [value, label] of FILTERS){
+                const chip = button(label, ()=>{
+                    this.preferences.filter = value;
+                    this.renderList();
+                    this.savePreferences();
+                }, 'filter-chip');
+                chip.dataset.filter = value;
+                this.filterGroup.append(chip);
+            }
             const tools = el('div', 'toolbar-tools');
-            tools.append(this.filterButton, this.refreshButton);
+            tools.append(this.filterGroup, this.refreshButton);
             toolbar.append(title, tools);
             this.tableRegion.setAttribute('aria-label', 'Vault contents');
             this.main.append(toolbar, this.tableRegion);
@@ -1161,8 +1207,11 @@
             workspace.append(this.main, this.inspector);
             const footer = el('footer', 'app-footer');
             const local = el('div', 'local-status');
-            local.append(el('span', 'local-dot'), this.footerStatus);
-            footer.append(local, this.networkButton, button('Alpha · audit pending', ()=>this.settings(), 'alpha-label'));
+            local.append(this.localDot, this.footerStatus);
+            const alpha = button('Alpha · audit pending', ()=>this.settings(), 'alpha-label');
+            alpha.prepend(el('span', 'status-dot dot-alpha'));
+            this.networkButton.prepend(this.networkDot);
+            footer.append(local, this.networkButton, alpha);
             this.root.append(header, workspace, footer);
             this.search.addEventListener('input', ()=>{
                 this.query = this.search.value;
@@ -1180,6 +1229,7 @@
                 this.newButton.disabled = busy;
                 this.refreshButton.disabled = busy;
                 this.footerStatus.textContent = busy ? 'Working locally…' : 'Local vault';
+                this.localDot.className = `status-dot ${busy ? 'dot-busy' : 'dot-local'}`;
                 for (const action of Array.from(this.inspector.querySelectorAll('[data-operation]')))action.disabled = busy;
             });
             window.addEventListener('gh-file-selected', (event)=>{
@@ -1267,13 +1317,7 @@
             const shown = this.view();
             const ready = this.items.filter(canReveal).length;
             this.counter.textContent = `${this.items.length} ${this.items.length === 1 ? 'item' : 'items'}${ready ? ` · ${ready} ready` : ''}`;
-            this.filterButton.querySelector('span').textContent = ({
-                all: 'All items',
-                locked: 'Locked',
-                ready: 'Ready',
-                secrets: 'Secrets',
-                files: 'Files'
-            })[this.preferences.filter];
+            for (const chip of Array.from(this.filterGroup.querySelectorAll('[data-filter]')))chip.setAttribute('aria-pressed', String(chip.dataset.filter === this.preferences.filter));
             if (this.fault) {
                 this.tableRegion.append(problemPanel(this.fault, ()=>{
                     void this.start();
@@ -1288,7 +1332,7 @@
             }
             if (!shown.length) {
                 const empty = el('section', 'empty-state');
-                empty.append(icon(this.items.length ? 'search' : 'vault', 28), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
+                empty.append(this.items.length ? icon('search', 28) : el('span', 'empty-orb'), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
                 if (this.items.length) empty.append(button('Clear search and filters', ()=>{
                     this.search.value = '';
                     this.query = '';
@@ -1338,6 +1382,7 @@
                     this.savePreferences();
                 }, 'sort-button', key === this.preferences.sort ? 'down' : undefined);
                 sort.setAttribute('aria-label', `Sort by ${label.toLowerCase()}`);
+                sort.classList.toggle('descending', key === this.preferences.sort && this.preferences.descending);
                 cell.append(sort);
                 header.append(cell);
             }
@@ -1459,8 +1504,7 @@
                 }, 'primary', item.type === 'file' ? 'file' : 'eye');
                 reveal.dataset.operation = 'true';
                 reveal.disabled = GH.operationCount > 0;
-                action.append(reveal);
-                action.append(el('p', 'field-hint', item.mode === 'simple' ? 'Legacy soft lock: availability uses its local timer.' : 'Release material verified. Plaintext is verified again on recovery.'));
+                action.append(el('p', 'availability-note', item.mode === 'simple' ? 'Legacy soft lock: availability uses its local timer.' : 'Release material verified. Plaintext is verified again on recovery.'), reveal);
             } else if ([
                 'CORRUPTED',
                 'UNSUPPORTED',
@@ -1543,10 +1587,7 @@
                 const state = displayedState(item);
                 const stateNode = row.querySelector('.state-cell');
                 row.setAttribute('aria-label', `${item.name}, ${item.type}, ${GH.STATE_LABELS[state]}, ${dateTime(item.unlock_at, true)}`);
-                if (stateNode && stateNode.textContent?.trim() !== `${[
-                    'READY',
-                    'REVEALED'
-                ].includes(state) ? '✓' : state === 'UNSUPPORTED' || state === 'CORRUPTED' ? '!' : '·'}${GH.STATE_LABELS[state]}`) stateNode.replaceChildren(badge(state));
+                if (stateNode && !stateNode.querySelector(`.state-${state.toLowerCase()}`)) stateNode.replaceChildren(badge(state));
                 const remaining = row.querySelector('.remaining');
                 if (remaining) remaining.textContent = remainingTime(item.unlock_at);
             }
@@ -1568,7 +1609,8 @@
         }
         renderNetwork() {
             const state = this.settingsData?.network.state ?? 'not_checked';
-            this.networkButton.querySelector('span').textContent = state === 'reachable' ? 'Quicknet reachable' : state === 'unavailable' ? 'Network unavailable' : 'Quicknet · not checked';
+            this.networkButton.querySelector('span:not(.status-dot)').textContent = state === 'reachable' ? 'Quicknet reachable' : state === 'unavailable' ? 'Network unavailable' : 'Quicknet · not checked';
+            this.networkDot.className = `status-dot dot-${state === 'reachable' || state === 'unavailable' ? state : 'unknown'}`;
         }
         settings() {
             if (!this.settingsData) {
@@ -1584,30 +1626,6 @@
                 this.renderNetwork();
                 this.renderList();
             });
-        }
-        filters() {
-            const rect = this.filterButton.getBoundingClientRect();
-            this.openMenu([
-                'all',
-                'locked',
-                'ready',
-                'secrets',
-                'files'
-            ].map((value)=>({
-                    label: ({
-                        all: 'All items',
-                        locked: 'Locked',
-                        ready: 'Ready',
-                        secrets: 'Secrets',
-                        files: 'Files'
-                    })[value],
-                    selected: value === this.preferences.filter,
-                    action: ()=>{
-                        this.preferences.filter = value;
-                        this.renderList();
-                        this.savePreferences();
-                    }
-                })), rect.left, rect.bottom + 5, this.filterButton);
         }
         context(item, x, y) {
             const options = [
@@ -1665,9 +1683,7 @@
                     close();
                     option.action();
                 }, option.danger ? 'menu-item danger-quiet' : 'menu-item');
-                action.setAttribute('role', option.selected === undefined ? 'menuitem' : 'menuitemradio');
-                if (option.selected !== undefined) action.setAttribute('aria-checked', String(option.selected));
-                if (option.selected) action.append(icon('check', 15));
+                action.setAttribute('role', 'menuitem');
                 menu.append(action);
             }
             document.body.append(menu);
@@ -1696,7 +1712,7 @@
             menu.querySelector('button')?.focus();
         }
         palette() {
-            const modal = new Modal('Command palette');
+            const modal = new Modal('Command palette', 'Quick actions');
             const search = input('Find an action…');
             search.setAttribute('aria-label', 'Find a command');
             const list = el('div', 'command-list');

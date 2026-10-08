@@ -1,37 +1,44 @@
 namespace GH {
+  const FILTERS: [Filter, string][] = [['all', 'All'], ['locked', 'Locked'], ['ready', 'Ready'], ['secrets', 'Secrets'], ['files', 'Files']];
   export class VaultApplication {
     private items: Item[] = []; private preferences: Preferences = { ...defaults }; private settingsData: Settings | null = null;
     private selected: string | null = null; private inspectorOpen = false; private query = ''; private fault: Problem | null = null;
     private root = document.querySelector<HTMLElement>('#app')!;
     private search = input('Search vault'); private main = el('main', 'vault-main'); private tableRegion = el('div', 'table-region');
     private inspector = el('aside', 'inspector'); private counter = el('span', 'item-count'); private footerStatus = el('span', 'footer-status', 'Local vault');
-    private networkButton = button('Quicknet · not checked', () => this.settings(), 'network-button', 'network');
+    private networkButton = button('Quicknet · not checked', () => this.settings(), 'network-button');
+    private networkDot = el('span', 'status-dot'); private localDot = el('span', 'status-dot dot-local');
     private newButton = button('New lock', () => openNewLock(() => { void this.refresh(); }), 'primary', 'plus');
-    private filterButton = button('All items', () => this.filters(), 'filter-button', 'down');
+    private filterGroup = el('div', 'filter-group');
     private refreshButton = iconButton('Refresh vault', 'refresh', () => { void this.refresh(); });
     private menu: HTMLElement | null = null; private menuCleanup: (() => void) | null = null; private tick = 0; private loading = true;
     constructor() {
       this.root.replaceChildren(); this.root.className = 'app-shell';
       const header = el('header', 'app-header'); const brand = el('div', 'brand');
-      const mark = el('div', 'brand-mark'); mark.append(icon('vault', 21)); brand.append(mark, el('h1', '', 'God’s Hands'));
+      brand.append(el('span', 'brand-mark'), el('h1', '', 'God’s Hands'), el('span', 'brand-tag', 'Time-lock vault'));
       const searchWrap = el('div', 'search-wrap'); this.search.type = 'search'; this.search.setAttribute('aria-label', 'Search vault by name');
       searchWrap.append(icon('search', 17), this.search, el('kbd', 'search-hint', '/'));
       const palette = iconButton('Command palette (Ctrl or Command K)', 'command', () => this.palette());
       const settings = iconButton('Settings (Ctrl or Command comma)', 'settings', () => this.settings());
       header.append(brand, searchWrap, palette, settings, this.newButton);
       const toolbar = el('div', 'vault-toolbar'); const title = el('div', 'vault-title'); title.append(el('h2', '', 'Vault'), this.counter);
-      const tools = el('div', 'toolbar-tools'); tools.append(this.filterButton, this.refreshButton); toolbar.append(title, tools);
+      this.filterGroup.setAttribute('role', 'group'); this.filterGroup.setAttribute('aria-label', 'Filter items');
+      for (const [value, label] of FILTERS) {
+        const chip = button(label, () => { this.preferences.filter = value; this.renderList(); this.savePreferences(); }, 'filter-chip'); chip.dataset.filter = value; this.filterGroup.append(chip);
+      }
+      const tools = el('div', 'toolbar-tools'); tools.append(this.filterGroup, this.refreshButton); toolbar.append(title, tools);
       this.tableRegion.setAttribute('aria-label', 'Vault contents'); this.main.append(toolbar, this.tableRegion);
       const workspace = el('div', 'workspace'); this.inspector.hidden = true; this.inspector.setAttribute('aria-label', 'Item details'); workspace.append(this.main, this.inspector);
-      const footer = el('footer', 'app-footer'); const local = el('div', 'local-status'); local.append(el('span', 'local-dot'), this.footerStatus);
-      footer.append(local, this.networkButton, button('Alpha · audit pending', () => this.settings(), 'alpha-label'));
+      const footer = el('footer', 'app-footer'); const local = el('div', 'local-status'); local.append(this.localDot, this.footerStatus);
+      const alpha = button('Alpha · audit pending', () => this.settings(), 'alpha-label'); alpha.prepend(el('span', 'status-dot dot-alpha')); this.networkButton.prepend(this.networkDot);
+      footer.append(local, this.networkButton, alpha);
       this.root.append(header, workspace, footer);
       this.search.addEventListener('input', () => { this.query = this.search.value; this.renderList(); });
       this.search.addEventListener('keydown', event => { if (event.key === 'ArrowDown') { event.preventDefault(); this.focusRow(0); } });
       document.addEventListener('keydown', event => this.keyboard(event));
       window.addEventListener('gh-busy', () => {
         const busy = operationCount > 0; this.newButton.disabled = busy; this.refreshButton.disabled = busy;
-        this.footerStatus.textContent = busy ? 'Working locally…' : 'Local vault';
+        this.footerStatus.textContent = busy ? 'Working locally…' : 'Local vault'; this.localDot.className = `status-dot ${busy ? 'dot-busy' : 'dot-local'}`;
         for (const action of Array.from(this.inspector.querySelectorAll<HTMLButtonElement>('[data-operation]'))) action.disabled = busy;
       });
       window.addEventListener('gh-file-selected', event => {
@@ -74,11 +81,11 @@ namespace GH {
       const previousId = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('tr[data-item-id]')?.dataset.itemId;
       this.tableRegion.replaceChildren(); const shown = this.view();
       const ready = this.items.filter(canReveal).length; this.counter.textContent = `${this.items.length} ${this.items.length === 1 ? 'item' : 'items'}${ready ? ` · ${ready} ready` : ''}`;
-      this.filterButton.querySelector('span')!.textContent = { all: 'All items', locked: 'Locked', ready: 'Ready', secrets: 'Secrets', files: 'Files' }[this.preferences.filter];
+      for (const chip of Array.from(this.filterGroup.querySelectorAll<HTMLElement>('[data-filter]'))) chip.setAttribute('aria-pressed', String(chip.dataset.filter === this.preferences.filter));
       if (this.fault) { this.tableRegion.append(problemPanel(this.fault, () => { void this.start(); })); return; }
       if (this.loading) { const status = el('div', 'empty-state', 'Opening your local vault…'); status.setAttribute('role', 'status'); this.tableRegion.append(status); return; }
       if (!shown.length) {
-        const empty = el('section', 'empty-state'); empty.append(icon(this.items.length ? 'search' : 'vault', 28), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
+        const empty = el('section', 'empty-state'); empty.append(this.items.length ? icon('search', 28) : el('span', 'empty-orb'), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
         if (this.items.length) empty.append(button('Clear search and filters', () => { this.search.value = ''; this.query = ''; this.preferences.filter = 'all'; this.renderList(); this.savePreferences(); }));
         else empty.append(button('Create your first lock', () => openNewLock(() => { void this.refresh(); }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
         this.tableRegion.append(empty); return;
@@ -89,7 +96,7 @@ namespace GH {
         const cell = el('th', `column-${key}`); cell.scope = 'col';
         if (key === this.preferences.sort) cell.setAttribute('aria-sort', this.preferences.descending ? 'descending' : 'ascending');
         const sort = button(label, () => { if (this.preferences.sort === key) this.preferences.descending = !this.preferences.descending; else { this.preferences.sort = key; this.preferences.descending = false; } this.renderList(); this.savePreferences(); }, 'sort-button', key === this.preferences.sort ? 'down' : undefined);
-        sort.setAttribute('aria-label', `Sort by ${label.toLowerCase()}`); cell.append(sort); header.append(cell);
+        sort.setAttribute('aria-label', `Sort by ${label.toLowerCase()}`); sort.classList.toggle('descending', key === this.preferences.sort && this.preferences.descending); cell.append(sort); header.append(cell);
       }
       head.append(header); const body = el('tbody');
       const focusId = shown.some(item => item.id === this.selected) ? this.selected : shown[0].id;
@@ -141,8 +148,8 @@ namespace GH {
       if (item.type === 'file') metadata.append(detailPair('Filename', item.filename ?? 'Not recorded'), detailPair('Size', sizeText(item.size)));
       const action = el('div', 'inspector-action');
       if (canReveal(item)) {
-        const reveal = button(item.type === 'file' ? 'Recover file' : 'Reveal secret', () => { void revealItem(item, () => { void this.refresh(); }); }, 'primary', item.type === 'file' ? 'file' : 'eye'); reveal.dataset.operation = 'true'; reveal.disabled = operationCount > 0; action.append(reveal);
-        action.append(el('p', 'field-hint', item.mode === 'simple' ? 'Legacy soft lock: availability uses its local timer.' : 'Release material verified. Plaintext is verified again on recovery.'));
+        const reveal = button(item.type === 'file' ? 'Recover file' : 'Reveal secret', () => { void revealItem(item, () => { void this.refresh(); }); }, 'primary', item.type === 'file' ? 'file' : 'eye'); reveal.dataset.operation = 'true'; reveal.disabled = operationCount > 0;
+        action.append(el('p', 'availability-note', item.mode === 'simple' ? 'Legacy soft lock: availability uses its local timer.' : 'Release material verified. Plaintext is verified again on recovery.'), reveal);
       } else if (['CORRUPTED', 'UNSUPPORTED', 'INTEGRITY_ERROR'].includes(item.state)) {
         action.append(el('p', 'inspector-warning', item.state === 'UNSUPPORTED' ? 'This historical format cannot be recovered by this version. Keep the original data and follow the documented recovery guidance.' : 'The encrypted payload is missing or could not be verified. Preserve your vault and use a known-good backup.'));
         if (item.state !== 'UNSUPPORTED') {
@@ -178,7 +185,7 @@ namespace GH {
         const row = rows.get(item.id); if (!row) continue;
         const state = displayedState(item); const stateNode = row.querySelector('.state-cell');
         row.setAttribute('aria-label', `${item.name}, ${item.type}, ${STATE_LABELS[state]}, ${dateTime(item.unlock_at, true)}`);
-        if (stateNode && stateNode.textContent?.trim() !== `${['READY', 'REVEALED'].includes(state) ? '✓' : state === 'UNSUPPORTED' || state === 'CORRUPTED' ? '!' : '·'}${STATE_LABELS[state]}`) stateNode.replaceChildren(badge(state));
+        if (stateNode && !stateNode.querySelector(`.state-${state.toLowerCase()}`)) stateNode.replaceChildren(badge(state));
         const remaining = row.querySelector('.remaining'); if (remaining) remaining.textContent = remainingTime(item.unlock_at);
       }
       // Do not rebuild the inspector while a user has focus in it or an expanded disclosure.
@@ -198,7 +205,8 @@ namespace GH {
     }
     private renderNetwork(): void {
       const state = this.settingsData?.network.state ?? 'not_checked';
-      this.networkButton.querySelector('span')!.textContent = state === 'reachable' ? 'Quicknet reachable' : state === 'unavailable' ? 'Network unavailable' : 'Quicknet · not checked';
+      this.networkButton.querySelector('span:not(.status-dot)')!.textContent = state === 'reachable' ? 'Quicknet reachable' : state === 'unavailable' ? 'Network unavailable' : 'Quicknet · not checked';
+      this.networkDot.className = `status-dot dot-${state === 'reachable' || state === 'unavailable' ? state : 'unknown'}`;
     }
     private settings(): void {
       if (!this.settingsData) { void this.start(); return; }
@@ -208,11 +216,6 @@ namespace GH {
         this.renderNetwork(); this.renderList();
       });
     }
-    private filters(): void {
-      const rect = this.filterButton.getBoundingClientRect();
-      this.openMenu((['all', 'locked', 'ready', 'secrets', 'files'] as Filter[]).map(value => ({ label: { all: 'All items', locked: 'Locked', ready: 'Ready', secrets: 'Secrets', files: 'Files' }[value], selected: value === this.preferences.filter,
-        action: () => { this.preferences.filter = value; this.renderList(); this.savePreferences(); } })), rect.left, rect.bottom + 5, this.filterButton);
-    }
     private context(item: Item, x: number, y: number): void {
       const options: { label: string; action: () => void; danger?: boolean }[] = [{ label: 'Open details', action: () => this.select(item.id, true) }];
       if (canReveal(item) || ['CORRUPTED', 'INTEGRITY_ERROR'].includes(item.state)) options.push({ label: canReveal(item) ? (item.type === 'file' ? 'Recover file' : 'Reveal secret') : (item.type === 'file' ? 'Retry recovery' : 'Retry reveal'), action: () => { void revealItem(item, () => { void this.refresh(); }); } });
@@ -220,14 +223,13 @@ namespace GH {
       options.push({ label: 'Delete item…', action: () => { void confirmDelete(item, () => { void this.refresh(); }); }, danger: true });
       this.openMenu(options, x, y, this.row(item.id));
     }
-    private openMenu(options: { label: string; action: () => void; selected?: boolean; danger?: boolean }[], x: number, y: number, returnFocus: HTMLElement | null): void {
+    private openMenu(options: { label: string; action: () => void; danger?: boolean }[], x: number, y: number, returnFocus: HTMLElement | null): void {
       this.menuCleanup?.(); const menu = el('div', 'dropdown-menu'); this.menu = menu; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Vault actions');
       const close = () => { menu.remove(); document.removeEventListener('pointerdown', outside); this.menu = null; this.menuCleanup = null; returnFocus?.focus(); };
       const outside = (event: Event) => { if (!menu.contains(event.target as Node)) close(); };
       for (const option of options) {
         const action = button(option.label, () => { close(); option.action(); }, option.danger ? 'menu-item danger-quiet' : 'menu-item');
-        action.setAttribute('role', option.selected === undefined ? 'menuitem' : 'menuitemradio'); if (option.selected !== undefined) action.setAttribute('aria-checked', String(option.selected));
-        if (option.selected) action.append(icon('check', 15)); menu.append(action);
+        action.setAttribute('role', 'menuitem'); menu.append(action);
       }
       document.body.append(menu); menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8))}px`; menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8))}px`;
       menu.addEventListener('keydown', event => {
@@ -238,7 +240,7 @@ namespace GH {
       document.addEventListener('pointerdown', outside); this.menuCleanup = close; menu.querySelector<HTMLButtonElement>('button')?.focus();
     }
     private palette(): void {
-      const modal = new Modal('Command palette'); const search = input('Find an action…'); search.setAttribute('aria-label', 'Find a command'); const list = el('div', 'command-list'); list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Commands'); let index = 0;
+      const modal = new Modal('Command palette', 'Quick actions'); const search = input('Find an action…'); search.setAttribute('aria-label', 'Find a command'); const list = el('div', 'command-list'); list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Commands'); let index = 0;
       const commands: { label: string; shortcut: string; action: () => void }[] = [
         { label: 'Create new lock', shortcut: 'Ctrl / ⌘ N', action: () => openNewLock(() => { void this.refresh(); }) },
         { label: 'Lock a secret', shortcut: '', action: () => openNewLock(() => { void this.refresh(); }, 'secret') },

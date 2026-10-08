@@ -20,7 +20,9 @@ namespace GH {
       for (const child of Array.from(typeButtons.children)) child.setAttribute('aria-pressed', String(child.getAttribute('data-type') === kind));
     };
     for (const value of ['secret', 'file'] as const) {
-      const choice = button(value === 'secret' ? 'Secret' : 'File', () => switchKind(value), 'type-choice', value === 'secret' ? 'note' : 'file'); choice.dataset.type = value; typeButtons.append(choice);
+      const title = value === 'secret' ? 'Secret' : 'File';
+      const choice = button(title, () => switchKind(value), 'type-choice', value === 'secret' ? 'note' : 'file'); choice.dataset.type = value; choice.setAttribute('aria-label', title);
+      choice.append(el('span', 'choice-hint', value === 'secret' ? 'Text you type here' : 'A file on this device')); typeButtons.append(choice);
     }
     const drawFile = () => {
       fileField.replaceChildren();
@@ -88,7 +90,7 @@ namespace GH {
       }
     };
     form.append(typeButtons, field('Name', name), secretField, fileField, picker.element);
-    modal.body.append(form, review, progress, errors); drawFile(); switchKind(initial); drawFormFooter();
+    modal.body.append(errors, form, review, progress); drawFile(); switchKind(initial); drawFormFooter();
     if (dropped && !name.value) name.value = dropped.filename;
     window.setTimeout(() => name.focus(), 0);
   }

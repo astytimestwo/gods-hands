@@ -25,6 +25,19 @@ test('500 items: name search, sorting, keyboard and compact density', async () =
   } finally { await ui.close(); }
 });
 
+test('filter chips apply in one click and expose their pressed state', async () => {
+  const ui = await openUI({ count: 30 });
+  try {
+    const { page } = ui; const group = page.getByRole('group', { name: 'Filter items' });
+    assert.equal(await group.getByRole('button', { name: 'All', exact: true }).getAttribute('aria-pressed'), 'true');
+    await group.getByRole('button', { name: 'Ready', exact: true }).click();
+    assert.equal(await group.getByRole('button', { name: 'Ready', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await group.getByRole('button', { name: 'All', exact: true }).getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('tbody tr').count(), 10); // every third synthetic item is Ready
+    await page.waitForFunction(() => window.__ghMock.calls.some(call => call.operation === 'set_preferences'));
+  } finally { await ui.close(); }
+});
+
 test('empty vault and secret creation use explicit confirmation, no secret logs', async () => {
   const ui = await openUI({ empty: true });
   try {
@@ -72,7 +85,9 @@ test('reveal begins masked, Show is deliberate, Hide and dismissal clear plainte
     assert.equal(await page.evaluate(() => window.__ghMock.readCount), 0);
     await show.click(); const secret = dialog.getByRole('textbox', { name: 'Revealed secret' });
     await secret.waitFor(); assert.equal(await secret.inputValue(), 'SYNTHETIC-REVEALED-TEXT');
-    await dialog.getByRole('button', { name: 'Hide', exact: true }).click(); assert.equal(await secret.inputValue(), '');
+    // Hide clears the plaintext and hides the field, so query it by its private marker, not by role.
+    await dialog.getByRole('button', { name: 'Hide', exact: true }).click(); const field = dialog.locator('textarea[data-private]');
+    assert.equal(await field.inputValue(), ''); assert.equal(await field.isHidden(), true);
     await dialog.getByRole('button', { name: 'Done', exact: true }).click();
     assert.ok(await page.evaluate(() => window.__ghMock.forgotten) > 0);
     assert.equal(ui.logs.some(value => value.includes('SYNTHETIC-REVEALED-TEXT')), false);

@@ -11,6 +11,8 @@
 - Ask for confirmation before `delete` at a terminal; `--yes`/`--force` skip it.
 - Add `lock-file --shred` for a best-effort overwrite and delete of the source after the lock commits. It refuses symbolic links and hard-linked or read-only sources, and never wipes a source that changed during locking.
 - Recover files to filesystems without hard links (FAT32, exFAT, other devices) through an exclusive copy that still never overwrites.
+- Redesign the desktop GUI in a dark, xAI-inspired language: a near-black canvas, outline pills, weight-400 type with mono eyebrows, and hairlines in place of shadows. A small accent palette carries meaning: state chips, the selection marker, focus rings and the dusk/horizon gradients. Dark is the default, and Light and System remain available. Filters are a one-click chip group. Below 1040 px the inspector docks beside the list.
+- Dialogs now close on Escape and keep Tab inside the dialog even after a busy control dropped focus. Busy buttons hand focus back when re-enabled. New-lock validation errors appear at the top of the dialog. The exact-time preset shows as pressed. The reveal view no longer changes height when shown.
 
 ## 0.1.0 — audit candidate
 

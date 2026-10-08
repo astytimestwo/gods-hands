@@ -1,29 +1,31 @@
 namespace GH {
+  const PRESET_DURATIONS: Record<string, string> = { '10m': '10 minutes', '1h': '1 hour', '3d': '3 days', '1w': '1 week' };
   export class TimePicker {
     readonly element = el('section', 'time-picker'); private mode: 'duration' | 'exact' = 'duration';
     private duration = input('10m, 2h, 3d or 2w'); private exact = input('', 'datetime-local');
     private explanation = el('p', 'time-resolved'); private presets = el('div', 'time-presets');
-    private exactWrap: HTMLElement; private durationWrap: HTMLElement;
+    private exactWrap: HTMLElement; private durationWrap: HTMLElement; private choice = '1 hour';
     constructor() {
       this.duration.value = '1h'; this.exact.step = '60'; this.exact.min = this.localValue(new Date(Date.now() + 60000));
-      this.durationWrap = field('Duration', this.duration, 'm · minutes   h · hours   d · days   w · weeks');
+      this.durationWrap = field('Duration', this.duration, 'm minutes · h hours · d days · w weeks');
       this.exactWrap = field('Exact date and time', this.exact, `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`); this.exactWrap.hidden = true;
       const options: [string, () => void][] = [
         ['10 minutes', () => this.chooseDuration('10m')], ['1 hour', () => this.chooseDuration('1h')],
-        ['Tonight', () => this.chooseDate(0, 20)], ['Tomorrow', () => this.chooseDate(1, 9)],
+        ['Tonight', () => this.chooseDate(0, 20, 'Tonight')], ['Tomorrow', () => this.chooseDate(1, 9, 'Tomorrow')],
         ['3 days', () => this.chooseDuration('3d')], ['1 week', () => this.chooseDuration('1w')],
-        ['Exact time…', () => { this.mode = 'exact'; this.exact.value ||= this.localValue(new Date(Date.now() + 86400000)); this.update(); this.exact.focus(); }],
+        ['Exact time…', () => { this.mode = 'exact'; this.choice = 'Exact time…'; this.exact.value ||= this.localValue(new Date(Date.now() + 86400000)); this.update(); this.exact.focus(); }],
       ];
       for (const [label, action] of options) this.presets.append(button(label, action, 'preset'));
       this.element.append(el('h3', 'section-label', 'When should it become available?'), this.presets, this.durationWrap, this.exactWrap, this.explanation);
-      this.duration.addEventListener('input', () => this.update()); this.exact.addEventListener('input', () => this.update()); this.update();
+      this.duration.addEventListener('input', () => { this.choice = PRESET_DURATIONS[this.duration.value] ?? ''; this.update(); });
+      this.exact.addEventListener('input', () => { this.choice = 'Exact time…'; this.update(); }); this.update();
     }
     private localValue(date: Date): string { const shifted = new Date(date.getTime() - date.getTimezoneOffset() * 60000); return shifted.toISOString().slice(0, 16); }
-    private chooseDuration(value: string): void { this.mode = 'duration'; this.duration.value = value; this.update(); }
-    private chooseDate(days: number, hour: number): void { const date = new Date(); date.setDate(date.getDate() + days); date.setHours(hour, 0, 0, 0); if (date.getTime() <= Date.now()) date.setDate(date.getDate() + 1); this.mode = 'exact'; this.exact.value = this.localValue(date); this.update(); }
+    private chooseDuration(value: string): void { this.mode = 'duration'; this.choice = PRESET_DURATIONS[value]; this.duration.value = value; this.update(); }
+    private chooseDate(days: number, hour: number, label: string): void { const date = new Date(); date.setDate(date.getDate() + days); date.setHours(hour, 0, 0, 0); if (date.getTime() <= Date.now()) date.setDate(date.getDate() + 1); this.mode = 'exact'; this.choice = label; this.exact.value = this.localValue(date); this.update(); }
     private update(): void {
       this.exactWrap.hidden = this.mode !== 'exact'; this.durationWrap.hidden = this.mode !== 'duration';
-      for (const child of Array.from(this.presets.children)) { const active = child.textContent === ({ '10m': '10 minutes', '1h': '1 hour', '3d': '3 days', '1w': '1 week' } as Record<string, string>)[this.duration.value] && this.mode === 'duration'; child.setAttribute('aria-pressed', String(active)); }
+      for (const child of Array.from(this.presets.children)) child.setAttribute('aria-pressed', String(child.textContent === this.choice));
       const request = this.request(false);
       if (!request) { this.explanation.textContent = 'Choose a future time to see the resolved date.'; return; }
       let at: number;

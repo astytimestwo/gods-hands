@@ -33,7 +33,7 @@ namespace GH {
       show.disabled = true;
       try { const value = await read(); if (value) { text.value = value.secret; value.secret = ''; text.hidden = false; masked.hidden = true; show.querySelector('span')!.textContent = 'Hide'; show.setAttribute('aria-pressed', 'true'); } }
       catch (error) { errors.replaceChildren(problemPanel(failure(error))); }
-      finally { show.disabled = false; }
+      finally { show.disabled = false; if (document.activeElement === document.body && modal.root.isConnected) show.focus(); }
     };
     const copyValue = async () => {
       copy.disabled = true;
@@ -61,7 +61,7 @@ namespace GH {
   export async function confirmDelete(item: Item, onChanged: () => void): Promise<void> {
     try {
       const request = await call<{ token: string; name: string }>('prepare_delete', { item_id: item.id });
-      const modal = new Modal(`Delete “${request.name}”?`);
+      const modal = new Modal(`Delete “${request.name}”?`, 'Permanent action');
       modal.body.append(el('p', '', 'This removes the local encrypted item. It cannot be recovered through God’s Hands afterward.'), el('p', 'muted', 'Original source files are not deleted.'));
       const errors = el('div'); modal.body.append(errors);
       const remove = button('Delete', () => {
