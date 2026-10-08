@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             height=740,
             min_size=(900, 600),
             text_select=True,
-            background_color="#111215",
+            background_color="#0a0a0a",
             zoomable=False,
         )
         dialogs.window = window

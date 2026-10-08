@@ -364,14 +364,14 @@ def test_persisted_preferences_round_trip_and_invalid_file_defaults(service):
         ApplicationService(service._vault, service._dialogs).settings()["preferences"][
             "theme"
         ]
-        == "system"
+        == "dark"
     )
     service._preferences_path.write_text("invalid JSON")
     assert (
         ApplicationService(service._vault, service._dialogs).settings()["preferences"][
             "theme"
         ]
-        == "system"
+        == "dark"
     )
 
 

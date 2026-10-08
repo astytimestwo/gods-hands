@@ -31,7 +31,7 @@ class Preferences(TypedDict):
 
 
 DEFAULT_PREFERENCES: Preferences = {
-    "theme": "system",
+    "theme": "dark",
     "density": "comfortable",
     "sort": "time",
     "descending": False,

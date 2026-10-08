@@ -35,7 +35,7 @@ namespace GH {
     REVEALED: 'Revealed', NETWORK_ERROR: 'Network unavailable', INTEGRITY_ERROR: 'Cannot verify',
     CORRUPTED: 'Damaged or missing', UNSUPPORTED: 'Unsupported',
   };
-  export const defaults: Preferences = { theme: 'system', density: 'comfortable', sort: 'time', descending: false, filter: 'all', hide_after: 30 };
+  export const defaults: Preferences = { theme: 'dark', density: 'comfortable', sort: 'time', descending: false, filter: 'all', hide_after: 30 };
   export function displayedState(item: Item, now = Date.now() / 1000): ItemState {
     // This presentation-only transition can NEVER manufacture a Ready state.
     if (['LOCKED', 'AVAILABLE_SOON'].includes(item.state)) {
