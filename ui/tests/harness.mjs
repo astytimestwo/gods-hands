@@ -14,7 +14,8 @@ export const html = execFileSync(python, ['-c', 'from gods_hands.gui import rend
 
 export async function openUI(options = {}) {
   const browser = await chromium.launch({ headless: true, channel: process.env.GH_BROWSER_CHANNEL || undefined, downloadsPath: artifacts });
-  const context = await browser.newContext({ viewport: options.viewport ?? { width: 1100, height: 740 }, colorScheme: options.theme ?? 'dark', reducedMotion: 'reduce' });
+  // scale renders at a display's pixel density (e.g. 2 for 200 % Windows scaling); tests use 1.
+  const context = await browser.newContext({ viewport: options.viewport ?? { width: 1100, height: 740 }, deviceScaleFactor: options.scale ?? 1, colorScheme: options.theme ?? 'dark', reducedMotion: 'reduce' });
   const page = await context.newPage();
   const logs = []; const requests = [];
   page.on('console', message => logs.push(message.text())); page.on('pageerror', error => logs.push(error.message));
