@@ -87,7 +87,14 @@ namespace GH {
       if (!shown.length) {
         const empty = el('section', 'empty-state'); empty.append(this.items.length ? icon('search', 28) : el('span', 'empty-orb'), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
         if (this.items.length) empty.append(button('Clear search and filters', () => { this.search.value = ''; this.query = ''; this.preferences.filter = 'all'; this.renderList(); this.savePreferences(); }));
-        else empty.append(button('Create your first lock', () => openNewLock(() => { void this.refresh(); }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
+        else {
+          const actions = el('div', 'empty-actions'); actions.append(button('Create your first lock', () => openNewLock(() => { void this.refresh(); }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
+          const steps = el('ol', 'empty-steps'); steps.setAttribute('aria-label', 'How a lock works');
+          for (const [index, title, text] of [['01', 'Choose', 'A secret you type, or a file on this device.'], ['02', 'Seal', 'Encrypted here to a future drand round. Plaintext and ciphertext stay on this device.'], ['03', 'Reveal', 'Opens only after that round’s signature is published and verified.']]) {
+            const step = el('li'); step.append(el('span', 'step-index', index), el('span', 'step-title', title), el('span', 'step-text', text)); steps.append(step);
+          }
+          empty.append(actions, steps);
+        }
         this.tableRegion.append(empty); return;
       }
       const table = el('table', 'vault-table'); const caption = el('caption', 'sr-only', 'Time-locked items. Use up and down arrows to select a row; Enter opens details or reveals a ready item.'); table.append(caption);

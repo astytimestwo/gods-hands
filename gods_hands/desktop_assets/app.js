@@ -1020,7 +1020,7 @@
         };
         let saved = settings.preferences;
         modal.onClose(()=>onSaved(saved, network));
-        const appearance = el('section', 'settings-section');
+        const appearance = el('section', 'settings-section appearance');
         appearance.append(el('h3', 'section-label', 'Appearance'));
         const theme = select([
             [
@@ -1340,9 +1340,36 @@
                     this.renderList();
                     this.savePreferences();
                 }));
-                else empty.append(button('Create your first lock', ()=>openNewLock(()=>{
-                        void this.refresh();
-                    }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
+                else {
+                    const actions = el('div', 'empty-actions');
+                    actions.append(button('Create your first lock', ()=>openNewLock(()=>{
+                            void this.refresh();
+                        }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
+                    const steps = el('ol', 'empty-steps');
+                    steps.setAttribute('aria-label', 'How a lock works');
+                    for (const [index, title, text] of [
+                        [
+                            '01',
+                            'Choose',
+                            'A secret you type, or a file on this device.'
+                        ],
+                        [
+                            '02',
+                            'Seal',
+                            'Encrypted here to a future drand round. Plaintext and ciphertext stay on this device.'
+                        ],
+                        [
+                            '03',
+                            'Reveal',
+                            'Opens only after that round’s signature is published and verified.'
+                        ]
+                    ]){
+                        const step = el('li');
+                        step.append(el('span', 'step-index', index), el('span', 'step-title', title), el('span', 'step-text', text));
+                        steps.append(step);
+                    }
+                    empty.append(actions, steps);
+                }
                 this.tableRegion.append(empty);
                 return;
             }

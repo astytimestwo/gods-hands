@@ -4,7 +4,7 @@ namespace GH {
     const preferences = { ...settings.preferences }; let network = { ...settings.network }; let saved = settings.preferences;
     // Network diagnostics remain current even when Settings is dismissed with Esc/X.
     modal.onClose(() => onSaved(saved, network));
-    const appearance = el('section', 'settings-section'); appearance.append(el('h3', 'section-label', 'Appearance'));
+    const appearance = el('section', 'settings-section appearance'); appearance.append(el('h3', 'section-label', 'Appearance'));
     const theme = select([['system', 'System'], ['dark', 'Dark'], ['light', 'Light']], preferences.theme);
     const density = select([['comfortable', 'Comfortable'], ['compact', 'Compact']], preferences.density);
     const timeout = select([['15', '15 seconds'], ['30', '30 seconds'], ['60', '1 minute']], String(preferences.hide_after));
