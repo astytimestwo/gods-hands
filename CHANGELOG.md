@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-10-08 (alpha)
 
 - Add an optional local desktop GUI with light/dark themes, a searchable vault list, inspector, command palette and native file selection/recovery.
 - Keep cryptography and verified release decisions in Python behind a bounded, asynchronous application bridge.

@@ -2,7 +2,7 @@
 
 A local vault for text and files encrypted to future drand Quicknet rounds, with a command-line interface and an optional desktop GUI. Every new lock, including short delays, requires the target round's verified BLS signature to recover its data key. Plaintext and ciphertext stay on your computer.
 
-Version 0.1.0 is an alpha audit candidate. The custom Python timelock implementation has not received an independent cryptographic audit. Keep separate backups of irreplaceable data.
+Version 2.0.0 is an alpha audit candidate. The custom Python timelock implementation has not received an independent cryptographic audit. Keep separate backups of irreplaceable data.
 
 ## Installation
 
@@ -30,7 +30,7 @@ python -m gods_hands.gui
 gods-hands-gui --vault "/path/to/local/vault.json"
 ```
 
-The desktop interface is an unreleased addition to this source tree, not part of the published v0.1.0 CLI release. It uses pywebview and locally bundled assets; Node.js is not required to launch it. Windows needs WebView2, macOS uses its native WebKit, and Linux needs a supported GTK/WebKit or Qt backend. See the [desktop setup and verification guide](docs/GUI.md) for platform prerequisites and current validation limits.
+The desktop interface is new in 2.0.0 and, like the rest of this alpha, has not been independently audited. It uses pywebview and locally bundled assets; Node.js is not required to launch it. Windows needs WebView2, macOS uses its native WebKit, and Linux needs a supported GTK/WebKit or Qt backend. See the [desktop setup and verification guide](docs/GUI.md) for platform prerequisites and current validation limits.
 
 The Vault list supports search, filters, sortable columns, compact density and a right-hand inspector. Create a secret or select/drop a file, choose a duration or exact time, then review and confirm. Quicknet's final available-after time is reported after sealing. **Time reached is not Ready:** check availability to obtain verified release material.
 
