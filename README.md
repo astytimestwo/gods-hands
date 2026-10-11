@@ -1,93 +1,182 @@
 # God's Hands
 
-A local vault for text and files encrypted to future drand Quicknet rounds, with a command-line interface and an optional desktop GUI. Every new lock, including short delays, requires the target round's verified BLS signature to recover its data key. Plaintext and ciphertext stay on your computer.
+**Lock text and files until a future time.** God's Hands encrypts your data so it can only be opened after a date you choose. The key comes from the public [drand Quicknet](https://drand.love) randomness beacon, which publishes a signature every few seconds; your lock opens with the signature for its round. Nothing is uploaded. Everything stays on your computer.
 
-Version 2.0.0 is an alpha audit candidate. The custom Python timelock implementation has not received an independent cryptographic audit. Keep separate backups of irreplaceable data.
+[![Release checks](https://github.com/astytimestwo/gods-hands/actions/workflows/tests.yml/badge.svg)](https://github.com/astytimestwo/gods-hands/actions/workflows/tests.yml)
+![Version 2.0.0 alpha](https://img.shields.io/badge/version-2.0.0--alpha-orange)
+![Python 3.10–3.14](https://img.shields.io/badge/python-3.10--3.14-blue)
+![License GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-green)
 
-## Installation
+> [!WARNING]
+> **Alpha software.** The timelock cryptography is a custom Python implementation that has **not** had an independent audit. Keep separate backups of anything you can't afford to lose.
 
-Python 3.10–3.14 on Windows, Linux and macOS. Use a local filesystem with atomic replacement and hard links, such as NTFS, ext4 or APFS. Active vaults on network shares or cloud-sync folders are unsupported.
+![The God's Hands desktop app showing a vault of locked secrets and files](docs/images/vault.png)
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Install](#install)
+- [Desktop app](#desktop-app)
+- [Command line](#command-line)
+- [What it protects, and what it doesn't](#what-it-protects-and-what-it-doesnt)
+- [Moving, upgrading and backups](#moving-upgrading-and-backups)
+- [Development](#development)
+
+## How it works
+
+1. **You lock something.** Pick a secret or a file and a release time. God's Hands encrypts it to the drand round that will be published just after that time.
+2. **You wait.** Until drand publishes that round's signature, nobody can decrypt it — not you, not God's Hands.
+3. **You reveal it.** Once the signature exists, God's Hands fetches it, verifies it and decrypts your data. The signature is cached, so later reveals work offline.
+
+> [!NOTE]
+> **"Time reached" is not "Ready".** A countdown hitting zero only means the release time has passed. An item is Ready once the verified signature has actually been fetched.
+
+## Install
+
+Requires **Python 3.10–3.14** on Windows, macOS or Linux.
 
 ```sh
+git clone https://github.com/astytimestwo/gods-hands.git
+cd gods-hands
 python -m venv .venv
-# Activate the virtual environment, then:
-python -m pip install -e .
-gods-hands --version
 ```
 
-## Usage
-
-### Desktop
-
-From this checkout, in your activated virtual environment:
+Activate the environment (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` elsewhere), then:
 
 ```sh
-python -m pip install -e ".[gui]"
+python -m pip install -e ".[gui]"   # app + desktop GUI
+# or: python -m pip install -e .    # command line only
+```
+
+Keep the vault on a normal local disk (NTFS, APFS, ext4). Network shares and cloud-sync folders such as OneDrive or Dropbox are not supported.
+
+## Desktop app
+
+```sh
 gods-hands-gui
-# Equivalent module launcher:
-python -m gods_hands.gui
-# Optional: choose a different local vault (not a cloud-sync folder):
-gods-hands-gui --vault "/path/to/local/vault.json"
 ```
 
-The desktop interface is new in 2.0.0 and, like the rest of this alpha, has not been independently audited. It uses pywebview and locally bundled assets; Node.js is not required to launch it. Windows needs WebView2, macOS uses its native WebKit, and Linux needs a supported GTK/WebKit or Qt backend. See the [desktop setup and verification guide](docs/GUI.md) for platform prerequisites and current validation limits.
+| Platform | Needs |
+| --- | --- |
+| Windows | WebView2 (built into Windows 11) |
+| macOS | Nothing extra (uses WebKit) |
+| Linux | A GTK/WebKit or Qt backend |
 
-The Vault list supports search, filters, sortable columns, compact density and a right-hand inspector. Create a secret or select/drop a file, choose a duration or exact time, then review and confirm. Quicknet's final available-after time is reported after sealing. **Time reached is not Ready:** check availability to obtain verified release material.
+The app runs entirely from local files: no server, no analytics, no remote resources, and no Node.js. See the [desktop guide](docs/GUI.md) for setup details and current validation status.
 
-Secrets start masked. Show and Copy are deliberate; revealed views expire after 15, 30 or 60 seconds and close on focus loss. Copying does not automatically clear the system clipboard; clipboard history, sync and other applications may retain copies. Neither Python nor the webview can guarantee secret-memory erasure.
+**Using it**
 
-Shortcuts: Ctrl/Cmd+N creates a lock, Ctrl/Cmd+K opens commands, `/` searches, arrows navigate rows, Enter opens/reveals, Esc closes, and Ctrl/Cmd+, opens settings. A row's context menu is also available with Shift+F10. No analytics, remote UI resources or application server are used.
+- **New lock:** write a secret or drop in a file, choose a duration or exact time, review, confirm.
+- **Vault list:** search, filter (Locked, Ready, Secrets, Files), sort by any column, and open details in the side panel.
+- **Revealing:** secrets start hidden. Showing or copying is a deliberate click, and a shown secret hides again after 15, 30 or 60 seconds or when the window loses focus.
 
-### Command line
+> [!CAUTION]
+> Copied secrets are **not** cleared from the clipboard automatically. Clipboard history and sync can keep copies.
 
-```sh
-gods-hands list
-gods-hands lock private-note 10
-secret-producing-command | gods-hands lock private-note 10 --stdin
-gods-hands lock-file document "/path/to/document.pdf" 10
-gods-hands unlock private-note
-gods-hands unlock document --output "/path/to/recovered.pdf"
-gods-hands delete private-note
-gods-hands lock-file document "/path/to/document.pdf" 10 --shred
-gods-hands --allow-device-migration list
-```
+**Keyboard shortcuts**
 
-Durations are positive minutes, at most 1,825 days. Selection rounds upward and includes a 30-second sealing margin. Creation requires two corroborating HTTPS relays; initial reveal requires an available verified signature. Successful reveal caches the public signature for offline use. A countdown reaching zero does not prove release material is available.
+| Keys | Action |
+| --- | --- |
+| <kbd>Ctrl/Cmd</kbd> + <kbd>N</kbd> | New lock |
+| <kbd>Ctrl/Cmd</kbd> + <kbd>K</kbd> | Command palette |
+| <kbd>/</kbd> | Search |
+| <kbd>↑</kbd> <kbd>↓</kbd> then <kbd>Enter</kbd> | Move through items, open or reveal |
+| <kbd>Shift</kbd> + <kbd>F10</kbd> | Item menu |
+| <kbd>Ctrl/Cmd</kbd> + <kbd>,</kbd> | Settings |
+| <kbd>Esc</kbd> | Close |
 
-Secrets use a hidden prompt or stdin, never positional arguments. Source files remain untouched unless you pass `--shred`, which overwrites and deletes the source only after the lock commits. It refuses symbolic links and hard-linked or read-only files before locking, and keeps a source that changed while it was being locked. Overwriting is best effort: SSDs, copy-on-write filesystems, snapshots, backups and sync clients may keep earlier copies. Reveal destinations are never overwritten. Local ciphertext can be deleted at any time; there is no anti-deletion guarantee.
+To use a different vault file: `gods-hands-gui --vault "/path/to/vault.json"`.
 
-At a terminal, `delete` and `lock-file --shred` ask for confirmation; `--yes` (or `delete --force`) skips the prompt. Non-interactive runs, such as scripts and pipes, do not prompt.
+## Command line
 
-Text `unlock` deliberately writes recovered plaintext to stdout. Run it only in a trusted terminal or pipeline; terminal recording, shell transcripts, redirection and captured job logs can retain that plaintext.
+| Task | Command |
+| --- | --- |
+| List everything | `gods-hands list` |
+| Lock a secret for 10 minutes | `gods-hands lock private-note 10` |
+| Lock a secret from another program | `some-command \| gods-hands lock private-note 10 --stdin` |
+| Lock a file for 10 minutes | `gods-hands lock-file document report.pdf 10` |
+| Lock a file and wipe the original | `gods-hands lock-file document report.pdf 10 --shred` |
+| Reveal a secret | `gods-hands unlock private-note` |
+| Recover a file | `gods-hands unlock document --output recovered.pdf` |
+| Delete an entry | `gods-hands delete private-note` |
 
-Alternative entry points are `python -m gods_hands`, `python cli.py`, `run.bat`, and `bash run.sh`. The launchers work outside the checkout. Exit codes: 0 success, 1 input/data/IO error, 2 argument usage, 3 locked, 4 network unavailable.
+**Details worth knowing**
 
-Storage defaults to `%LOCALAPPDATA%/GodsHands` on Windows and `$XDG_DATA_HOME/GodsHands` or `~/.local/share/GodsHands` elsewhere. Override with `--vault PATH` before the command. Back up the complete vault directory while no operation is running.
+- **Durations** are a positive number of minutes (decimals allowed), up to 1,825 days. The lock rounds up to the next drand round and adds a 30-second safety margin.
+- **Creating a lock** needs the internet: two independent drand relays must agree on the current round.
+- **Secrets** are typed at a hidden prompt or piped in with `--stdin`, never passed as arguments.
+- **Revealed text** is printed to the terminal. Terminal logs, recordings and redirected output can keep it.
+- **Recovered files** never overwrite anything. Without `--output`, files go to your Downloads folder.
+- **`delete` and `--shred`** ask for confirmation at a terminal. Add `--yes` to skip the question. Scripts and pipes are never prompted.
+- **Another vault:** put `--vault PATH` before the command, e.g. `gods-hands --vault ./test.json list`.
 
-## Security and recovery
+<details>
+<summary><strong>How <code>--shred</code> works</strong></summary>
 
-Timelock security assumes honest sealing, secure randomness, the pinned Quicknet threshold and cryptography, and sufficiently fresh corroborating relays. Administrators can capture plaintext during sealing, retain originals, modify code, or delete ciphertext. There is no early-release backdoor.
+The original file is overwritten and deleted only **after** the lock is safely saved. God's Hands refuses to shred symbolic links, hard-linked files and read-only files, and leaves the original alone if it changed while being locked.
 
-Device-derived metadata HMACs detect corruption and wrong-device use through this application. They do not cryptographically bind drand data keys to hardware. Administrators can reproduce these keys. After release, anyone holding ciphertext and its public signature can decrypt by bypassing the metadata gate.
+Shredding is best effort. SSDs, copy-on-write filesystems, snapshots, backups and sync clients may still hold earlier copies.
+</details>
 
-The device seed comes from firmware and operating-system identifiers, not the hostname or network adapters; the adapter address is used only when a computer exposes nothing else. After moving a vault to another computer, or a hardware identity change, run one command with `--allow-device-migration` to re-sign it there. That single rewrite skips the metadata check, so use it only for a vault you trust; entries keep their own authentication. Legacy soft locks can only be revealed on the computer that created them.
+<details>
+<summary><strong>Exit codes and other launchers</strong></summary>
 
-The bundle is project-specific, not official tle/age wire format. Python cannot guarantee constant-time pairing arithmetic or secure secret-memory erasure. Network continuity and post-quantum security are not guaranteed.
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Input, data or file error |
+| 2 | Invalid arguments |
+| 3 | Still locked |
+| 4 | Network unavailable |
 
-## Upgrading
+`python -m gods_hands`, `python cli.py`, `run.bat` and `bash run.sh` work too, including from outside the project folder.
+</details>
 
-Only schema 7 is supported, including reveal of existing soft locks. New entries always use drand. Schema 5/6 and NIST runtime support are removed; recover old entries with a trusted earlier version before upgrading. Historical tlock-v1 bundles used the wrong hash domain and cannot be recovered with genuine Quicknet signatures. Unsupported vaults are never automatically converted or deleted.
+## What it protects, and what it doesn't
 
-The old `--permanent` option and Python parameter are removed. Existing flags are ignored and stripped on the next write.
+**It protects against** opening a lock early. Without drand's signature for the target round, the data can't be decrypted, and there is no backdoor.
 
-Vaults written by v0.1.0, which bound metadata to the hostname and a network adapter, open unchanged. Their next write re-signs them with the stable device seed, after which v0.1.0 reports a different device. Back up the vault directory before upgrading if you might go back.
+**It does not protect against:**
+
+- **Someone with control of your computer.** An administrator can capture what you type while sealing, keep the original, change the code, or simply delete the encrypted file. Local ciphertext can always be deleted.
+- **Anyone after the release time.** Once the signature is public, anyone with a copy of the encrypted data can decrypt it.
+- **Copies on other computers.** Each vault is signed with a key derived from your computer's identity. That catches corruption and use on the wrong device through this app, but it is a tamper check, not encryption to your hardware, and an administrator can reproduce the device key.
+
+It also relies on drand being honest and continuing to run, on secure randomness while sealing, and on fresh, agreeing relays. Python can't guarantee constant-time cryptography or wiping secrets from memory, and the scheme isn't post-quantum. The file format is specific to this project, not the official tlock/age format.
+
+See the [security policy](SECURITY.md) to report a problem.
+
+## Moving, upgrading and backups
+
+**Where the vault lives**
+
+| System | Location |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\GodsHands` |
+| macOS / Linux | `$XDG_DATA_HOME/GodsHands` or `~/.local/share/GodsHands` |
+
+**Backups:** copy the whole vault folder while God's Hands isn't running an operation.
+
+**Moving to a new computer:** the vault is signed for the computer it lives on. After moving it, or after a hardware change, run one command with `--allow-device-migration` to re-sign it, for example `gods-hands --allow-device-migration list`. That one run skips the device check, so only do it for a vault you trust. Old-style "soft" locks can only be revealed on the computer that created them.
+
+<details>
+<summary><strong>Upgrading from older versions</strong></summary>
+
+- **From v0.1.0:** vaults open unchanged. The next change re-signs them with the new device key, after which v0.1.0 will no longer recognise the device. Back up the vault folder first if you might go back.
+- **Schema:** only schema 7 is supported. Recover schema 5/6 or NIST-based entries with an earlier trusted version before upgrading. Unsupported vaults are never converted or deleted automatically.
+- **Historical tlock-v1 bundles** used the wrong hash domain and can't be recovered with genuine Quicknet signatures.
+- **`--permanent`** has been removed. Existing permanent flags are ignored and dropped on the next write.
+</details>
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [security policy](SECURITY.md), [architecture](docs/ARCHITECTURE.md), and [release checklist](docs/RELEASE.md). The historical audit describes an earlier revision, not validation of this release.
+- [Contributing](CONTRIBUTING.md) — setup, tests and checks
+- [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together
+- [Release checklist](docs/RELEASE.md)
+- [Changelog](CHANGELOG.md)
 
-Runtime code lives in `gods_hands/`; deterministic regressions live in `tests/`. Local assets in `unrelated_files/`, environments, vaults and build output are excluded from publication.
+The code lives in `gods_hands/`, the tests in `tests/`, and the desktop interface source in `ui/`. The [historical audit](docs/SECURITY_AUDIT_AND_REPO_HANDOVER.md) covers an earlier revision, not this release.
 
 ## License
 
-GPL-3.0-only. See [LICENSE](LICENSE).
+[GPL-3.0-only](LICENSE)
