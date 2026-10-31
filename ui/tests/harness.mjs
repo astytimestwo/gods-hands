@@ -50,7 +50,7 @@ function mockService(options) {
     calls: [], jobs: {}, revealed: false, readCount: 0, forgotten: 0,
     networkAvailable: !options.offline, releaseAvailable: options.releaseAvailable ?? false,
     network: { state: 'not_checked', checked_at: null, round: null },
-    recoveryCorrupt: options.recoveryCorrupt ?? false,
+    recoveryCorrupt: options.recoveryCorrupt ?? false, holdPreferences: options.holdPreferences ?? false,
     secretInputPresent: false, deleted: false, fault: options.fault ?? null,
   };
   window.__ghMock = state;
@@ -89,9 +89,10 @@ function mockService(options) {
   window.pywebview = { api: {
     async submit(operation, payload) {
       state.calls.push({ operation, fields: Object.keys(payload), itemId: payload.item_id });
-      const id = `job-${state.calls.length}`; const result = perform(operation, payload); state.jobs[id] = result?.ok === false ? result : { ok: true, data: result }; return { ok: true, job_id: id };
+      const id = `job-${state.calls.length}`; const result = perform(operation, payload); state.jobs[id] = { operation, result: result?.ok === false ? result : { ok: true, data: result } }; return { ok: true, job_id: id };
     },
-    async poll(id) { const result = state.jobs[id]; delete state.jobs[id]; return result; },
+    // holdPreferences models a slow preference write: its job stays pending until a test clears the flag.
+    async poll(id) { const job = state.jobs[id]; if (job.operation === 'set_preferences' && state.holdPreferences) return { ok: true, pending: true }; delete state.jobs[id]; return job.result; },
     async forget_secret() { state.forgotten++; return { ok: true, data: { forgotten: true } }; },
   } };
 }

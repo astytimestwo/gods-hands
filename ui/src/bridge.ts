@@ -13,9 +13,11 @@ namespace GH {
     return api;
   }
   export function call<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+    // Preference writes never touch the vault, so they are not user operations. They still
+    // take their turn in the queue because the native bridge accepts one job at a time.
+    const counted = operation !== 'set_preferences';
     const execute = async (): Promise<T> => {
-      operationCount++;
-      window.dispatchEvent(new CustomEvent('gh-busy', { detail: operationCount }));
+      if (counted) { operationCount++; window.dispatchEvent(new CustomEvent('gh-busy', { detail: operationCount })); }
       try {
         const api = nativeAPI();
         const start = await api.submit(operation, payload);
@@ -34,8 +36,7 @@ namespace GH {
         throw new ServiceFailure(localProblem('BRIDGE_ERROR', 'The desktop connection was interrupted', 'The write state is uncertain. Reopen the application and refresh before retrying.'));
       } finally {
         if ('secret' in payload) payload.secret = '';
-        operationCount--;
-        window.dispatchEvent(new CustomEvent('gh-busy', { detail: operationCount }));
+        if (counted) { operationCount--; window.dispatchEvent(new CustomEvent('gh-busy', { detail: operationCount })); }
       }
     };
     const result = queue.then(execute, execute);
