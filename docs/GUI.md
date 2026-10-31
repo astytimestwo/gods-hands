@@ -38,7 +38,7 @@ File recovery opens a native save dialog and retains the encrypted vault copy. A
 
 Ctrl/Cmd+K opens commands; `/` focuses search. Use arrows/Home/End in the list, Enter for the primary action, Shift+F10 for a row's context menu, and Esc to close. Ctrl/Cmd+, opens settings. The palette includes creating either lock type, searching, showing ready/all items, refresh, settings and compact density.
 
-The interface follows a dark, xAI-inspired design language by default. Color appears only where it carries meaning: state chips, the selection marker and focus rings. Settings also offers System and Light themes. The filter chips above the list (All, Locked, Ready, Secrets, Files) apply in one click.
+The interface uses graphite surfaces with one blued-steel accent for selection and focus. Status color appears only on states that ask for action: Ready, Time reached or Waiting, and errors. A small watch dial shows times wherever they are set: the empty vault, the review step and the release block in the item panel. Dark is the default; Settings also offers System and Light themes. The filter chips above the list (All, Locked, Ready, Secrets, Files) apply in one click.
 
 Theme, density, sort direction/key, filter and reveal expiry are the only persisted desktop preferences. They are saved beside the vault in `desktop-preferences.json`; names, search queries, file selections and secrets are not stored there. Settings exposes a local vault path and an explicit Quicknet diagnostic check. No automatic relay polling or activity database is added.
 

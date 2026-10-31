@@ -12,7 +12,7 @@ namespace GH {
       } catch (error) { modal.busy(false); close.disabled = false; progress.remove(); modal.body.append(problemPanel(failure(error))); close.focus(); onChanged(); }
       return;
     }
-    const modal = new Modal(item.name, 'Secret reveal'); let handle: RevealHandle | null = null; let revoked = false; let expiry = 0;
+    const modal = new Modal(item.name, 'Secret'); let handle: RevealHandle | null = null; let revoked = false; let expiry = 0;
     const content = el('div', 'reveal-content'); const text = el('textarea', 'input revealed-text'); text.readOnly = true; text.rows = 4; text.setAttribute('aria-label', 'Revealed secret'); text.setAttribute('data-private', 'true'); text.hidden = true;
     const masked = el('div', 'reveal-mask', '••••••••••••'); masked.setAttribute('aria-label', 'Secret hidden');
     const hint = el('p', 'muted', 'Verifying and revealing locally…'); hint.setAttribute('role', 'status'); const errors = el('div');

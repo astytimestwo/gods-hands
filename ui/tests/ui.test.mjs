@@ -41,7 +41,7 @@ test('filter chips apply in one click and expose their pressed state', async () 
 test('empty vault and secret creation use explicit confirmation, no secret logs', async () => {
   const ui = await openUI({ empty: true });
   try {
-    const { page } = ui; await page.getByRole('heading', { name: 'No locks yet' }).waitFor();
+    const { page } = ui; await page.getByRole('heading', { name: 'Seal a secret until a time you choose' }).waitFor();
     await page.keyboard.press('Control+n'); const dialog = page.getByRole('dialog', { name: 'New lock', exact: true });
     await dialog.getByLabel('Name', { exact: true }).fill('A private note');
     await dialog.getByLabel('Secret, hidden by default').fill('SYNTHETIC-NEW-SECRET\nsecond line');
@@ -67,10 +67,10 @@ test('time reached is not Ready; verified release and offline errors are distinc
     const drawer = page.getByRole('complementary', { name: 'Item details' });
     await drawer.getByText('Release time reached. Waiting for verified release material.').waitFor();
     assert.equal(await drawer.getByRole('button', { name: 'Recover file', exact: true }).count(), 0);
-    await drawer.getByRole('button', { name: 'Check release / retry', exact: true }).click();
+    await drawer.getByRole('button', { name: 'Check again', exact: true }).click();
     await drawer.getByRole('alert').waitFor(); await drawer.getByRole('heading', { name: 'Quicknet is unavailable' }).waitFor();
     await page.evaluate(() => { window.__ghMock.networkAvailable = true; window.__ghMock.releaseAvailable = true; });
-    await drawer.getByRole('button', { name: 'Check release / retry', exact: true }).click();
+    await drawer.getByRole('button', { name: 'Check again', exact: true }).click();
     await drawer.getByRole('button', { name: 'Recover file', exact: true }).waitFor();
   } finally { await ui.close(); }
 });
@@ -137,7 +137,7 @@ test('malformed/wrong-device vault error is not an empty state', async () => {
   const ui = await openUI({ fault: 'INTEGRITY_ERROR' });
   try {
     await ui.page.getByRole('alert').waitFor();
-    assert.equal(await ui.page.getByText('No locks yet', { exact: true }).count(), 0);
+    assert.equal(await ui.page.getByText('Seal a secret until a time you choose', { exact: true }).count(), 0);
     assert.equal(await ui.page.locator('tbody tr').count(), 0);
   } finally { await ui.close(); }
 });

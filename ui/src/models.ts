@@ -57,6 +57,12 @@ namespace GH {
     return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: exact ? 'numeric' : undefined,
       hour: 'numeric', minute: '2-digit', timeZoneName: exact ? 'short' : undefined }).format(new Date(timestamp * 1000));
   }
+  export function dateOnly(timestamp: number): string {
+    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(timestamp * 1000));
+  }
+  export function timeOnly(timestamp: number): string {
+    return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(timestamp * 1000));
+  }
   export function remainingTime(timestamp: number, now = Date.now() / 1000): string {
     const seconds = Math.max(0, timestamp - now);
     if (seconds <= 0) return 'Release time reached';

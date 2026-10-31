@@ -16,7 +16,7 @@ namespace GH {
         ['Exact time…', () => { this.mode = 'exact'; this.choice = 'Exact time…'; this.exact.value ||= this.localValue(new Date(Date.now() + 86400000)); this.update(); this.exact.focus(); }],
       ];
       for (const [label, action] of options) this.presets.append(button(label, action, 'preset'));
-      this.element.append(el('h3', 'section-label', 'When should it become available?'), this.presets, this.durationWrap, this.exactWrap, this.explanation);
+      this.element.append(el('h3', 'group-label', 'Available after'), this.presets, this.durationWrap, this.exactWrap, this.explanation);
       this.duration.addEventListener('input', () => { this.choice = PRESET_DURATIONS[this.duration.value] ?? ''; this.update(); });
       this.exact.addEventListener('input', () => { this.choice = 'Exact time…'; this.update(); }); this.update();
     }
@@ -27,11 +27,11 @@ namespace GH {
       this.exactWrap.hidden = this.mode !== 'exact'; this.durationWrap.hidden = this.mode !== 'duration';
       for (const child of Array.from(this.presets.children)) child.setAttribute('aria-pressed', String(child.textContent === this.choice));
       const request = this.request(false);
-      if (!request) { this.explanation.textContent = 'Choose a future time to see the resolved date.'; return; }
+      if (!request) { this.explanation.textContent = 'Choose a future time to see the resolved date'; return; }
       let at: number;
       if (request.kind === 'exact') at = new Date(request.value).getTime();
       else at = Date.now() + durationMilliseconds(request.value)!;
-      this.explanation.textContent = `Requested: ${dateTime(at / 1000, true)}`;
+      this.explanation.textContent = `Requested ${dateTime(at / 1000, true)}`;
     }
     request(throwOnError = true): { kind: string; value: string } | null {
       let valid = true; let value = this.duration.value;

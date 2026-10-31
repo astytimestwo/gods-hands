@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Rework the desktop GUI against the unslop checklist. The gradient orb, the gradient header line, uppercase mono labels and all-pill controls are gone. Surfaces are graphite with one blued-steel accent for selection and focus, labels are sentence case, corners are sized to their element, and shortcuts appear as keycaps. States show as a dot and a label, colored only for Ready, Time reached or Waiting, and errors.
+- A watch dial whose hands point at real times is now the product's mark: the logo, the empty vault (showing the current time), the review step, and a new release block in the item panel that sets the available-after date large beside its drand round. The empty vault now says what a lock does. "Check release / retry" is now "Check again".
+
 ## 2.0.0 — 2026-10-08 (alpha)
 
 - Add an optional local desktop GUI with light/dark themes, a searchable vault list, inspector, command palette and native file selection/recovery.

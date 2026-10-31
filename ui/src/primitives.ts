@@ -18,11 +18,53 @@ namespace GH {
     refresh: ['M20 7V3l-3 3a8 8 0 1 0 3 10M20 7h-5'], lock: ['M6 10h12v11H6z', 'M8 10V6a4 4 0 0 1 8 0v4'],
     upload: ['M12 16V3M7 8l5-5 5 5M4 16v5h16v-5'], command: ['M9 7V5a2 2 0 1 0-2 2h10a2 2 0 1 0-2-2v14a2 2 0 1 0 2-2H7a2 2 0 1 0 2 2V7'],
   };
-  export function icon(name: string, size = 18): SVGSVGElement {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    for (const [key, value] of Object.entries({ viewBox: '0 0 24 24', width: String(size), height: String(size), fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
-    for (const value of iconPaths[name] ?? iconPaths.note) { const path = document.createElementNS(svg.namespaceURI, 'path'); path.setAttribute('d', value); svg.append(path); }
-    return svg;
+  function svg<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
+    return node;
+  }
+  export function icon(name: string, size = 16): SVGSVGElement {
+    const node = svg('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+    for (const value of iconPaths[name] ?? iconPaths.note) node.append(svg('path', { d: value }));
+    return node;
+  }
+  // The signature: two clock hands. The mark is flat, in one color, and set to 10:10.
+  export function brandMark(): SVGSVGElement {
+    const node = svg('svg', { viewBox: '0 0 24 24', width: 20, height: 20, class: 'brand-mark', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'aria-hidden': 'true' });
+    node.append(svg('circle', { cx: 12, cy: 12, r: 9.25 }), svg('path', { d: 'M12 12 8.4 9.5M12 12l5.4-3.1' }));
+    return node;
+  }
+  export interface Dial { element: SVGSVGElement; set(timestamp: number): void; }
+  // A watch dial whose blued-steel hands point at a real moment: now, or a release time.
+  export function dial(size: number, label = '', ticks = true): Dial {
+    const node = svg('svg', { viewBox: '0 0 100 100', width: size, height: size, class: 'dial' });
+    if (label) { node.setAttribute('role', 'img'); node.setAttribute('aria-label', label); } else node.setAttribute('aria-hidden', 'true');
+    node.append(svg('circle', { cx: 50, cy: 50, r: 48, class: 'dial-face' }));
+    for (let index = 0; index < 60; index++) {
+      const hour = index % 5 === 0; if (!hour && !ticks) continue;
+      const angle = index * Math.PI / 30; const inner = index % 15 === 0 ? 33 : hour ? 36.5 : 41.5;
+      node.append(svg('line', { x1: 50 + Math.sin(angle) * inner, y1: 50 - Math.cos(angle) * inner, x2: 50 + Math.sin(angle) * 44, y2: 50 - Math.cos(angle) * 44, class: hour ? 'dial-index' : 'dial-tick' }));
+    }
+    // Dauphine hands: two facets, light and dark, read as polished steel without a gradient.
+    const hand = (length: number, width: number): SVGGElement => {
+      const group = svg('g', { class: 'dial-hand' }); const base = 50 - length * .22;
+      group.append(svg('path', { d: `M50 56L${50 - width} ${base}L50 ${50 - length}Z`, class: 'facet-light' }), svg('path', { d: `M50 56L${50 + width} ${base}L50 ${50 - length}Z`, class: 'facet-dark' }));
+      node.append(group); return group;
+    };
+    const hourHand = hand(26, 3.6); const minuteHand = hand(38, 2.8);
+    node.append(svg('circle', { cx: 50, cy: 50, r: 3.4, class: 'dial-cap' }), svg('circle', { cx: 50, cy: 50, r: 1.2, class: 'dial-pin' }));
+    return { element: node, set(timestamp: number): void {
+      const date = new Date(timestamp * 1000); const minutes = date.getMinutes() + date.getSeconds() / 60;
+      hourHand.setAttribute('transform', `rotate(${((date.getHours() % 12) + minutes / 60) * 30} 50 50)`);
+      minuteHand.setAttribute('transform', `rotate(${minutes * 6} 50 50)`);
+    } };
+  }
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  // Keyboard shortcuts as keycaps. "Mod" is Ctrl, or Command on macOS.
+  export function keys(...parts: string[]): HTMLElement {
+    const node = el('span', 'keys');
+    for (const part of parts) node.append(el('kbd', '', part === 'Mod' ? (mac ? '⌘' : 'Ctrl') : part));
+    return node;
   }
   export function button(label: string, onClick: () => void, variant = 'secondary', symbol?: string): HTMLButtonElement {
     const node = el('button', `button ${variant}`); node.type = 'button';
@@ -56,7 +98,7 @@ namespace GH {
     const row = el('div', 'detail-pair'); row.append(el('dt', '', label), el('dd', mono ? 'mono' : '', value)); return row;
   }
   export function technical(label = 'Technical details'): { element: HTMLDetailsElement; content: HTMLElement } {
-    const element = el('details', 'technical'); const summary = el('summary', '', label); summary.prepend(icon('chevron', 14));
+    const element = el('details', 'technical'); const summary = el('summary', '', label); summary.prepend(icon('chevron'));
     const content = el('div', 'technical-content'); element.append(summary, content); return { element, content };
   }
   export let currentModal: Modal | null = null;

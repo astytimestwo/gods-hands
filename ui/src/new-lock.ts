@@ -1,6 +1,6 @@
 namespace GH {
   export function openNewLock(onChanged: () => void, initial: 'secret' | 'file' = 'secret', dropped?: SelectedFile): void {
-    const modal = new Modal('New lock', 'Choose something. Choose a time. Keep it local.');
+    const modal = new Modal('New lock');
     let kind = initial; let selectedFile = dropped ?? null; let preview: TimePreview | null = null; let previewExpires = 0;
     const form = el('div', 'creation-form'); const review = el('div', 'lock-review'); review.hidden = true;
     const typeButtons = el('div', 'type-choices'); typeButtons.setAttribute('aria-label', 'Content type');
@@ -27,7 +27,7 @@ namespace GH {
     const drawFile = () => {
       fileField.replaceChildren();
       const zone = el('div', 'drop-zone'); zone.setAttribute('aria-label', 'Drop a local file here');
-      zone.append(icon(selectedFile ? 'file' : 'upload', 24));
+      const tile = el('span', 'type-icon'); tile.append(icon(selectedFile ? 'file' : 'upload')); zone.append(tile);
       const description = el('div', 'drop-description');
       description.append(el('strong', '', selectedFile?.filename ?? 'Drop a file here'), el('span', 'muted', selectedFile ? sizeText(selectedFile.size) : 'or choose one from your computer'));
       const choose = button(selectedFile ? 'Change' : 'Choose file', () => {
@@ -61,8 +61,12 @@ namespace GH {
         setBusy(true, 'Resolving your chosen time…');
         preview = await call<TimePreview>('preview_time', request); previewExpires = Date.now() + preview.expires_in * 1000;
         form.hidden = true; review.hidden = false; review.replaceChildren();
-        const identity = el('div', 'review-identity'); identity.append(icon(kind === 'secret' ? 'note' : 'file', 26), el('h3', '', name.value.trim()), el('span', 'muted', kind === 'secret' ? 'Secret' : 'File'));
-        const time = el('div', 'review-time'); time.append(el('span', 'section-label', 'Available after · estimate'), el('p', 'resolved-date', dateTime(preview.estimated_after, true)));
+        const identity = el('div', 'review-identity'); const tile = el('span', 'type-icon'); tile.append(icon(kind === 'secret' ? 'note' : 'file'));
+        const names = el('div', 'review-names'); names.append(el('h3', '', name.value.trim()), el('span', 'muted', kind === 'secret' ? 'Secret' : 'File')); identity.append(tile, names);
+        // The time being set gets the dial, its hands at the estimated release.
+        const time = el('div', 'review-time'); const face = dial(56, `Available after ${timeOnly(preview.estimated_after)}`, false); face.set(preview.estimated_after);
+        const when = el('div', 'release-when'); when.append(el('p', 'release-label', 'Available after · estimate'), el('p', 'release-date', dateOnly(preview.estimated_after)), el('p', 'release-time', timeOnly(preview.estimated_after)));
+        time.append(face.element, when);
         review.append(identity, time, el('p', 'muted', 'The exact available-after time is confirmed after sealing. Quicknet adds a safety margin to your chosen time.'));
         if (selectedFile && kind === 'file') review.append(el('p', 'source-note', `${selectedFile.filename} · ${sizeText(selectedFile.size)}. The original stays untouched.`));
         const details = technical(); details.content.append(detailPair('Requested time', dateTime(preview.requested_at, true)), detailPair('Estimated Quicknet round', String(preview.estimated_round), true), el('p', 'muted', 'Python verifies and selects the final round. This preview has not contacted the network.'));

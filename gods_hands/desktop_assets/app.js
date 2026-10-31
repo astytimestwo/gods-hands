@@ -63,6 +63,22 @@
         }).format(new Date(timestamp * 1000));
     }
     GH.dateTime = dateTime;
+    function dateOnly(timestamp) {
+        return new Intl.DateTimeFormat(undefined, {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric'
+        }).format(new Date(timestamp * 1000));
+    }
+    GH.dateOnly = dateOnly;
+    function timeOnly(timestamp) {
+        return new Intl.DateTimeFormat(undefined, {
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short'
+        }).format(new Date(timestamp * 1000));
+    }
+    GH.timeOnly = timeOnly;
     function remainingTime(timestamp, now = Date.now() / 1000) {
         const seconds = Math.max(0, timestamp - now);
         if (seconds <= 0) return 'Release time reached';
@@ -259,27 +275,127 @@
             'M9 7V5a2 2 0 1 0-2 2h10a2 2 0 1 0-2-2v14a2 2 0 1 0 2-2H7a2 2 0 1 0 2 2V7'
         ]
     };
-    function icon(name, size = 18) {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        for (const [key, value] of Object.entries({
+    function svg(tag, attributes = {}) {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [key, value] of Object.entries(attributes))node.setAttribute(key, String(value));
+        return node;
+    }
+    function icon(name, size = 16) {
+        const node = svg('svg', {
             viewBox: '0 0 24 24',
-            width: String(size),
-            height: String(size),
+            width: size,
+            height: size,
             fill: 'none',
             stroke: 'currentColor',
-            'stroke-width': '1.5',
+            'stroke-width': 1.5,
             'stroke-linecap': 'round',
             'stroke-linejoin': 'round',
             'aria-hidden': 'true'
-        }))svg.setAttribute(key, value);
-        for (const value of iconPaths[name] ?? iconPaths.note){
-            const path = document.createElementNS(svg.namespaceURI, 'path');
-            path.setAttribute('d', value);
-            svg.append(path);
-        }
-        return svg;
+        });
+        for (const value of iconPaths[name] ?? iconPaths.note)node.append(svg('path', {
+            d: value
+        }));
+        return node;
     }
     GH.icon = icon;
+    function brandMark() {
+        const node = svg('svg', {
+            viewBox: '0 0 24 24',
+            width: 20,
+            height: 20,
+            class: 'brand-mark',
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-width': 1.5,
+            'stroke-linecap': 'round',
+            'aria-hidden': 'true'
+        });
+        node.append(svg('circle', {
+            cx: 12,
+            cy: 12,
+            r: 9.25
+        }), svg('path', {
+            d: 'M12 12 8.4 9.5M12 12l5.4-3.1'
+        }));
+        return node;
+    }
+    GH.brandMark = brandMark;
+    function dial(size, label = '', ticks = true) {
+        const node = svg('svg', {
+            viewBox: '0 0 100 100',
+            width: size,
+            height: size,
+            class: 'dial'
+        });
+        if (label) {
+            node.setAttribute('role', 'img');
+            node.setAttribute('aria-label', label);
+        } else node.setAttribute('aria-hidden', 'true');
+        node.append(svg('circle', {
+            cx: 50,
+            cy: 50,
+            r: 48,
+            class: 'dial-face'
+        }));
+        for(let index = 0; index < 60; index++){
+            const hour = index % 5 === 0;
+            if (!hour && !ticks) continue;
+            const angle = index * Math.PI / 30;
+            const inner = index % 15 === 0 ? 33 : hour ? 36.5 : 41.5;
+            node.append(svg('line', {
+                x1: 50 + Math.sin(angle) * inner,
+                y1: 50 - Math.cos(angle) * inner,
+                x2: 50 + Math.sin(angle) * 44,
+                y2: 50 - Math.cos(angle) * 44,
+                class: hour ? 'dial-index' : 'dial-tick'
+            }));
+        }
+        const hand = (length, width)=>{
+            const group = svg('g', {
+                class: 'dial-hand'
+            });
+            const base = 50 - length * .22;
+            group.append(svg('path', {
+                d: `M50 56L${50 - width} ${base}L50 ${50 - length}Z`,
+                class: 'facet-light'
+            }), svg('path', {
+                d: `M50 56L${50 + width} ${base}L50 ${50 - length}Z`,
+                class: 'facet-dark'
+            }));
+            node.append(group);
+            return group;
+        };
+        const hourHand = hand(26, 3.6);
+        const minuteHand = hand(38, 2.8);
+        node.append(svg('circle', {
+            cx: 50,
+            cy: 50,
+            r: 3.4,
+            class: 'dial-cap'
+        }), svg('circle', {
+            cx: 50,
+            cy: 50,
+            r: 1.2,
+            class: 'dial-pin'
+        }));
+        return {
+            element: node,
+            set (timestamp) {
+                const date = new Date(timestamp * 1000);
+                const minutes = date.getMinutes() + date.getSeconds() / 60;
+                hourHand.setAttribute('transform', `rotate(${(date.getHours() % 12 + minutes / 60) * 30} 50 50)`);
+                minuteHand.setAttribute('transform', `rotate(${minutes * 6} 50 50)`);
+            }
+        };
+    }
+    GH.dial = dial;
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    function keys(...parts) {
+        const node = el('span', 'keys');
+        for (const part of parts)node.append(el('kbd', '', part === 'Mod' ? mac ? '⌘' : 'Ctrl' : part));
+        return node;
+    }
+    GH.keys = keys;
     function button(label, onClick, variant = 'secondary', symbol) {
         const node = el('button', `button ${variant}`);
         node.type = 'button';
@@ -347,7 +463,7 @@
     function technical(label = 'Technical details') {
         const element = el('details', 'technical');
         const summary = el('summary', '', label);
-        summary.prepend(icon('chevron', 14));
+        summary.prepend(icon('chevron'));
         const content = el('div', 'technical-content');
         element.append(summary, content);
         return {
@@ -537,7 +653,7 @@
                 ]
             ];
             for (const [label, action] of options)this.presets.append(button(label, action, 'preset'));
-            this.element.append(el('h3', 'section-label', 'When should it become available?'), this.presets, this.durationWrap, this.exactWrap, this.explanation);
+            this.element.append(el('h3', 'group-label', 'Available after'), this.presets, this.durationWrap, this.exactWrap, this.explanation);
             this.duration.addEventListener('input', ()=>{
                 this.choice = PRESET_DURATIONS[this.duration.value] ?? '';
                 this.update();
@@ -574,13 +690,13 @@
             for (const child of Array.from(this.presets.children))child.setAttribute('aria-pressed', String(child.textContent === this.choice));
             const request = this.request(false);
             if (!request) {
-                this.explanation.textContent = 'Choose a future time to see the resolved date.';
+                this.explanation.textContent = 'Choose a future time to see the resolved date';
                 return;
             }
             let at;
             if (request.kind === 'exact') at = new Date(request.value).getTime();
             else at = Date.now() + durationMilliseconds(request.value);
-            this.explanation.textContent = `Requested: ${dateTime(at / 1000, true)}`;
+            this.explanation.textContent = `Requested ${dateTime(at / 1000, true)}`;
         }
         request(throwOnError = true) {
             let valid = true;
@@ -602,7 +718,7 @@
     }
     GH.TimePicker = TimePicker;
     function openNewLock(onChanged, initial = 'secret', dropped) {
-        const modal = new Modal('New lock', 'Choose something. Choose a time. Keep it local.');
+        const modal = new Modal('New lock');
         let kind = initial;
         let selectedFile = dropped ?? null;
         let preview = null;
@@ -663,7 +779,9 @@
             fileField.replaceChildren();
             const zone = el('div', 'drop-zone');
             zone.setAttribute('aria-label', 'Drop a local file here');
-            zone.append(icon(selectedFile ? 'file' : 'upload', 24));
+            const tile = el('span', 'type-icon');
+            tile.append(icon(selectedFile ? 'file' : 'upload'));
+            zone.append(tile);
             const description = el('div', 'drop-description');
             description.append(el('strong', '', selectedFile?.filename ?? 'Drop a file here'), el('span', 'muted', selectedFile ? sizeText(selectedFile.size) : 'or choose one from your computer'));
             const choose = button(selectedFile ? 'Change' : 'Choose file', ()=>{
@@ -737,9 +855,17 @@
                 review.hidden = false;
                 review.replaceChildren();
                 const identity = el('div', 'review-identity');
-                identity.append(icon(kind === 'secret' ? 'note' : 'file', 26), el('h3', '', name.value.trim()), el('span', 'muted', kind === 'secret' ? 'Secret' : 'File'));
+                const tile = el('span', 'type-icon');
+                tile.append(icon(kind === 'secret' ? 'note' : 'file'));
+                const names = el('div', 'review-names');
+                names.append(el('h3', '', name.value.trim()), el('span', 'muted', kind === 'secret' ? 'Secret' : 'File'));
+                identity.append(tile, names);
                 const time = el('div', 'review-time');
-                time.append(el('span', 'section-label', 'Available after · estimate'), el('p', 'resolved-date', dateTime(preview.estimated_after, true)));
+                const face = dial(56, `Available after ${timeOnly(preview.estimated_after)}`, false);
+                face.set(preview.estimated_after);
+                const when = el('div', 'release-when');
+                when.append(el('p', 'release-label', 'Available after · estimate'), el('p', 'release-date', dateOnly(preview.estimated_after)), el('p', 'release-time', timeOnly(preview.estimated_after)));
+                time.append(face.element, when);
                 review.append(identity, time, el('p', 'muted', 'The exact available-after time is confirmed after sealing. Quicknet adds a safety margin to your chosen time.'));
                 if (selectedFile && kind === 'file') review.append(el('p', 'source-note', `${selectedFile.filename} · ${sizeText(selectedFile.size)}. The original stays untouched.`));
                 const details = technical();
@@ -832,7 +958,7 @@
             }
             return;
         }
-        const modal = new Modal(item.name, 'Secret reveal');
+        const modal = new Modal(item.name, 'Secret');
         let handle = null;
         let revoked = false;
         let expiry = 0;
@@ -1011,7 +1137,7 @@
     }
     GH.confirmDelete = confirmDelete;
     function openSettings(settings, onSaved) {
-        const modal = new Modal('Settings', 'A local utility, with a small footprint.');
+        const modal = new Modal('Settings');
         const preferences = {
             ...settings.preferences
         };
@@ -1021,7 +1147,7 @@
         let saved = settings.preferences;
         modal.onClose(()=>onSaved(saved, network));
         const appearance = el('section', 'settings-section appearance');
-        appearance.append(el('h3', 'section-label', 'Appearance'));
+        appearance.append(el('h3', 'settings-heading', 'Appearance'));
         const theme = select([
             [
                 'system',
@@ -1060,9 +1186,9 @@
                 '1 minute'
             ]
         ], String(preferences.hide_after));
-        appearance.append(field('Theme', theme), field('List density', density), field('Expire secret views after', timeout, 'Also cleared when dismissed or when the window loses focus.'));
+        appearance.append(field('Theme', theme), field('List density', density), field('Expire secret views after', timeout, 'Also cleared when dismissed or when the window loses focus'));
         const networkSection = el('section', 'settings-section');
-        networkSection.append(el('h3', 'section-label', 'Network & verification'));
+        networkSection.append(el('h3', 'settings-heading', 'Network & verification'));
         const networkResult = el('div');
         const check = button('Check Quicknet', ()=>{
             check.disabled = true;
@@ -1089,9 +1215,9 @@
         diagnostics.content.append(detailPair('Pinned chain', settings.chain_hash, true));
         networkSection.append(networkResult, check, diagnostics.element);
         const privacy = el('section', 'settings-section');
-        privacy.append(el('h3', 'section-label', 'Storage & privacy'), el('p', 'vault-location mono wrap', settings.vault_path), el('p', 'muted', 'Use a local filesystem, not a cloud-synced folder or network share. Back up the complete vault directory with no writers running.'), el('p', 'muted', settings.clipboard), el('p', 'muted', settings.memory));
+        privacy.append(el('h3', 'settings-heading', 'Storage & privacy'), el('p', 'vault-location mono wrap', settings.vault_path), el('p', 'muted', 'Use a local filesystem, not a cloud-synced folder or network share. Back up the complete vault directory with no writers running.'), el('p', 'muted', settings.clipboard), el('p', 'muted', settings.memory));
         const about = el('section', 'settings-section');
-        about.append(el('h3', 'section-label', 'About'), el('p', '', `God’s Hands ${settings.version} · ${settings.schema}`), el('p', 'alpha-note', settings.release_stage), el('p', 'muted', 'Keep separate backups of irreplaceable data. Device metadata checks are not hardware-backed protection.'));
+        about.append(el('h3', 'settings-heading', 'About'), el('p', '', `God’s Hands ${settings.version} · ${settings.schema}`), el('p', 'alpha-note', settings.release_stage), el('p', 'muted', 'Keep separate backups of irreplaceable data. Device metadata checks are not hardware-backed protection.'));
         const errors = el('div');
         modal.body.append(appearance, networkSection, privacy, about, errors);
         const save = button('Save settings', ()=>{
@@ -1138,6 +1264,8 @@
             'Files'
         ]
     ];
+    const DUE_NOTE = 'Release time reached. Waiting for verified release material.';
+    const LOCKED_NOTE = 'Stays locked until the time above';
     class VaultApplication {
         items = [];
         preferences = {
@@ -1149,7 +1277,8 @@
         query = '';
         fault = null;
         root = document.querySelector('#app');
-        search = input('Search vault');
+        search = input('Search');
+        emptyDial = null;
         main = el('main', 'vault-main');
         tableRegion = el('div', 'table-region');
         inspector = el('aside', 'inspector');
@@ -1174,11 +1303,11 @@
             this.root.className = 'app-shell';
             const header = el('header', 'app-header');
             const brand = el('div', 'brand');
-            brand.append(el('span', 'brand-mark'), el('h1', '', 'God’s Hands'), el('span', 'brand-tag', 'Time-lock vault'));
+            brand.append(brandMark(), el('h1', '', 'God’s Hands'), el('span', 'brand-tag', 'Time-lock vault'));
             const searchWrap = el('div', 'search-wrap');
             this.search.type = 'search';
             this.search.setAttribute('aria-label', 'Search vault by name');
-            searchWrap.append(icon('search', 17), this.search, el('kbd', 'search-hint', '/'));
+            searchWrap.append(icon('search'), this.search, keys('/'));
             const palette = iconButton('Command palette (Ctrl or Command K)', 'command', ()=>this.palette());
             const settings = iconButton('Settings (Ctrl or Command comma)', 'settings', ()=>this.settings());
             header.append(brand, searchWrap, palette, settings, this.newButton);
@@ -1314,6 +1443,7 @@
         renderList() {
             const previousId = document.activeElement?.closest('tr[data-item-id]')?.dataset.itemId;
             this.tableRegion.replaceChildren();
+            this.emptyDial = null;
             const shown = this.view();
             const ready = this.items.filter(canReveal).length;
             this.counter.textContent = `${this.items.length} ${this.items.length === 1 ? 'item' : 'items'}${ready ? ` · ${ready} ready` : ''}`;
@@ -1331,9 +1461,8 @@
                 return;
             }
             if (!shown.length) {
-                const empty = el('section', 'empty-state');
-                empty.append(this.items.length ? icon('search', 28) : el('span', 'empty-orb'), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
-                if (this.items.length) empty.append(button('Clear search and filters', ()=>{
+                const empty = el('section', this.items.length ? 'empty-state no-match' : 'empty-state');
+                if (this.items.length) empty.append(el('h3', '', 'No matching locks'), el('p', '', 'Try another name or change the filter'), button('Clear search and filters', ()=>{
                     this.search.value = '';
                     this.query = '';
                     this.preferences.filter = 'all';
@@ -1341,34 +1470,37 @@
                     this.savePreferences();
                 }));
                 else {
+                    this.emptyDial = dial(144);
+                    this.emptyDial.element.classList.add('empty-dial');
+                    this.emptyDial.set(Date.now() / 1000);
                     const actions = el('div', 'empty-actions');
                     actions.append(button('Create your first lock', ()=>openNewLock(()=>{
                             void this.refresh();
-                        }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
+                        }), 'primary', 'plus'), keys('Mod', 'N'));
                     const steps = el('ol', 'empty-steps');
                     steps.setAttribute('aria-label', 'How a lock works');
                     for (const [index, title, text] of [
                         [
-                            '01',
+                            '1',
                             'Choose',
-                            'A secret you type, or a file on this device.'
+                            'A secret you type, or a file on this device'
                         ],
                         [
-                            '02',
+                            '2',
                             'Seal',
-                            'Encrypted here to a future drand round. Plaintext and ciphertext stay on this device.'
+                            'Encrypted here to a future drand round, with nothing uploaded'
                         ],
                         [
-                            '03',
+                            '3',
                             'Reveal',
-                            'Opens only after that round’s signature is published and verified.'
+                            'Opens only after that round’s signature is published and verified'
                         ]
                     ]){
                         const step = el('li');
                         step.append(el('span', 'step-index', index), el('span', 'step-title', title), el('span', 'step-text', text));
                         steps.append(step);
                     }
-                    empty.append(actions, steps);
+                    empty.append(this.emptyDial.element, el('h3', '', 'Seal a secret until a time you choose'), el('p', '', 'It stays on this device and opens only after drand publishes the signature for that moment'), actions, steps);
                 }
                 this.tableRegion.append(empty);
                 return;
@@ -1425,7 +1557,7 @@
                 const name = el('td', 'name-cell');
                 const identity = el('div', 'row-identity');
                 const mark = el('span', `type-icon ${item.type}`);
-                mark.append(icon(item.type === 'secret' ? 'note' : 'file', 18));
+                mark.append(icon(item.type === 'secret' ? 'note' : 'file'));
                 const names = el('div', 'row-names');
                 names.append(el('span', 'item-name', item.name));
                 if (item.filename && item.type === 'file') names.append(el('span', 'row-subtitle', item.filename));
@@ -1517,10 +1649,19 @@
             top.append(el('span', 'section-label', 'Item details'), iconButton('Close item details', 'close', ()=>this.closeInspector()));
             const identity = el('div', 'inspector-identity');
             const mark = el('span', 'inspector-type');
-            mark.append(icon(item.type === 'secret' ? 'note' : 'file', 22));
+            mark.append(icon(item.type === 'secret' ? 'note' : 'file'));
             identity.append(mark, el('h2', '', item.name), badge(displayedState(item)));
+            const release = el('section', 'release');
+            release.setAttribute('aria-label', 'Release time');
+            const face = dial(56, `Release time ${timeOnly(item.unlock_at)}`, false);
+            face.set(item.unlock_at);
+            const when = el('div', 'release-when');
+            when.append(el('p', 'release-label', 'Available after'), el('p', 'release-date', dateOnly(item.unlock_at)), el('p', 'release-time', timeOnly(item.unlock_at)));
+            const meta = el('div', 'release-meta');
+            meta.append(el('span', 'release-remaining', remainingTime(item.unlock_at)), el('span', 'release-round', item.target_round ? `Round ${item.target_round}` : 'Local timer'));
+            release.append(face.element, when, meta);
             const metadata = el('dl', 'metadata');
-            metadata.append(detailPair('Type', item.type === 'secret' ? 'Secret' : 'File'), detailPair('Available after', dateTime(item.unlock_at, true)), detailPair('Time remaining', remainingTime(item.unlock_at)));
+            metadata.append(detailPair('Type', item.type === 'secret' ? 'Secret' : 'File'));
             if (item.type === 'file') metadata.append(detailPair('Filename', item.filename ?? 'Not recorded'), detailPair('Size', sizeText(item.size)));
             const action = el('div', 'inspector-action');
             if (canReveal(item)) {
@@ -1551,10 +1692,10 @@
                 }
             } else {
                 const due = item.unlock_at <= Date.now() / 1000;
-                action.append(el('p', 'availability-note', due ? 'Release time reached. Waiting for verified release material.' : 'Your item stays locked until its future release.'));
-                const check = button(due ? 'Check release / retry' : 'Check availability', ()=>{
+                action.append(el('p', 'availability-note', due ? DUE_NOTE : LOCKED_NOTE));
+                const check = button(due ? 'Check again' : 'Check availability', ()=>{
                     void this.check(item);
-                }, due ? 'primary' : 'secondary', 'refresh');
+                }, 'secondary', 'refresh');
                 check.dataset.operation = 'true';
                 check.disabled = GH.operationCount > 0;
                 action.append(check);
@@ -1576,7 +1717,7 @@
             remove.disabled = GH.operationCount > 0;
             secondary.append(remove);
             const scroll = el('div', 'inspector-content');
-            scroll.append(identity, metadata, action, details.element, secondary);
+            scroll.append(identity, release, metadata, action, details.element, secondary);
             this.inspector.append(top, scroll);
         }
         closeInspector() {
@@ -1604,6 +1745,7 @@
         }
         updateTimeLabels() {
             if (document.hidden) return;
+            this.emptyDial?.set(Date.now() / 1000);
             const rows = new Map(Array.from(this.tableRegion.querySelectorAll('tr[data-item-id]')).map((row)=>[
                     row.dataset.itemId,
                     row
@@ -1626,12 +1768,12 @@
                 const note = this.inspector.querySelector('.availability-note');
                 if (note) {
                     const due = item.unlock_at <= Date.now() / 1000;
-                    note.textContent = due ? 'Release time reached. Waiting for verified release material.' : 'Your item stays locked until its future release.';
+                    note.textContent = due ? DUE_NOTE : LOCKED_NOTE;
                     const label = this.inspector.querySelector('.inspector-action button span');
-                    if (label) label.textContent = due ? 'Check release / retry' : 'Check availability';
+                    if (label) label.textContent = due ? 'Check again' : 'Check availability';
                 }
-                const pair = Array.from(this.inspector.querySelectorAll('.detail-pair')).find((node)=>node.querySelector('dt')?.textContent === 'Time remaining');
-                if (pair?.querySelector('dd')) pair.querySelector('dd').textContent = remainingTime(item.unlock_at);
+                const remaining = this.inspector.querySelector('.release-remaining');
+                if (remaining) remaining.textContent = remainingTime(item.unlock_at);
             }
         }
         renderNetwork() {
@@ -1739,8 +1881,8 @@
             menu.querySelector('button')?.focus();
         }
         palette() {
-            const modal = new Modal('Command palette', 'Quick actions');
-            const search = input('Find an action…');
+            const modal = new Modal('Command palette');
+            const search = input('Find an action');
             search.setAttribute('aria-label', 'Find a command');
             const list = el('div', 'command-list');
             list.setAttribute('role', 'listbox');
@@ -1749,33 +1891,38 @@
             const commands = [
                 {
                     label: 'Create new lock',
-                    shortcut: 'Ctrl / ⌘ N',
+                    shortcut: [
+                        'Mod',
+                        'N'
+                    ],
                     action: ()=>openNewLock(()=>{
                             void this.refresh();
                         })
                 },
                 {
                     label: 'Lock a secret',
-                    shortcut: '',
+                    shortcut: [],
                     action: ()=>openNewLock(()=>{
                             void this.refresh();
                         }, 'secret')
                 },
                 {
                     label: 'Lock a file',
-                    shortcut: '',
+                    shortcut: [],
                     action: ()=>openNewLock(()=>{
                             void this.refresh();
                         }, 'file')
                 },
                 {
                     label: 'Search vault',
-                    shortcut: '/',
+                    shortcut: [
+                        '/'
+                    ],
                     action: ()=>this.search.focus()
                 },
                 {
                     label: 'Show ready items',
-                    shortcut: '',
+                    shortcut: [],
                     action: ()=>{
                         this.preferences.filter = 'ready';
                         this.renderList();
@@ -1784,7 +1931,7 @@
                 },
                 {
                     label: 'Show all items',
-                    shortcut: '',
+                    shortcut: [],
                     action: ()=>{
                         this.preferences.filter = 'all';
                         this.renderList();
@@ -1793,19 +1940,22 @@
                 },
                 {
                     label: 'Refresh vault',
-                    shortcut: '',
+                    shortcut: [],
                     action: ()=>{
                         void this.refresh();
                     }
                 },
                 {
                     label: 'Open settings',
-                    shortcut: 'Ctrl / ⌘ ,',
+                    shortcut: [
+                        'Mod',
+                        ','
+                    ],
                     action: ()=>this.settings()
                 },
                 {
                     label: 'Toggle compact mode',
-                    shortcut: '',
+                    shortcut: [],
                     action: ()=>{
                         this.preferences.density = this.preferences.density === 'compact' ? 'comfortable' : 'compact';
                         this.savePreferences();
@@ -1826,10 +1976,10 @@
                     option.setAttribute('role', 'option');
                     option.setAttribute('aria-selected', String(position === index));
                     option.tabIndex = -1;
-                    if (command.shortcut) option.append(el('kbd', '', command.shortcut));
+                    if (command.shortcut.length) option.append(keys(...command.shortcut));
                     list.append(option);
                 });
-                if (!filtered.length) list.append(el('p', 'muted', 'No matching commands.'));
+                if (!filtered.length) list.append(el('p', 'muted', 'No matching commands'));
                 search.setAttribute('aria-activedescendant', filtered.length ? `command-${index}` : '');
             };
             search.setAttribute('role', 'combobox');
@@ -1852,8 +2002,34 @@
                     filtered[index].action();
                 }
             });
+            const hints = el('div', 'palette-hints');
+            for (const [combo, label] of [
+                [
+                    [
+                        '↑',
+                        '↓'
+                    ],
+                    'Navigate'
+                ],
+                [
+                    [
+                        'Enter'
+                    ],
+                    'Run'
+                ],
+                [
+                    [
+                        'Esc'
+                    ],
+                    'Close'
+                ]
+            ]){
+                const hint = el('span');
+                hint.append(keys(...combo), el('span', '', label));
+                hints.append(hint);
+            }
             modal.body.append(search, list);
-            modal.footer.append(el('span', 'muted', '↑ ↓ to navigate · Enter to run · Esc to close'));
+            modal.footer.append(hints);
             draw();
             window.setTimeout(()=>search.focus(), 0);
         }

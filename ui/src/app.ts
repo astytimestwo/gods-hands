@@ -1,10 +1,12 @@
 namespace GH {
   const FILTERS: [Filter, string][] = [['all', 'All'], ['locked', 'Locked'], ['ready', 'Ready'], ['secrets', 'Secrets'], ['files', 'Files']];
+  const DUE_NOTE = 'Release time reached. Waiting for verified release material.';
+  const LOCKED_NOTE = 'Stays locked until the time above';
   export class VaultApplication {
     private items: Item[] = []; private preferences: Preferences = { ...defaults }; private settingsData: Settings | null = null;
     private selected: string | null = null; private inspectorOpen = false; private query = ''; private fault: Problem | null = null;
     private root = document.querySelector<HTMLElement>('#app')!;
-    private search = input('Search vault'); private main = el('main', 'vault-main'); private tableRegion = el('div', 'table-region');
+    private search = input('Search'); private emptyDial: Dial | null = null; private main = el('main', 'vault-main'); private tableRegion = el('div', 'table-region');
     private inspector = el('aside', 'inspector'); private counter = el('span', 'item-count'); private footerStatus = el('span', 'footer-status', 'Local vault');
     private networkButton = button('Quicknet · not checked', () => this.settings(), 'network-button');
     private networkDot = el('span', 'status-dot'); private localDot = el('span', 'status-dot dot-local');
@@ -15,9 +17,9 @@ namespace GH {
     constructor() {
       this.root.replaceChildren(); this.root.className = 'app-shell';
       const header = el('header', 'app-header'); const brand = el('div', 'brand');
-      brand.append(el('span', 'brand-mark'), el('h1', '', 'God’s Hands'), el('span', 'brand-tag', 'Time-lock vault'));
+      brand.append(brandMark(), el('h1', '', 'God’s Hands'), el('span', 'brand-tag', 'Time-lock vault'));
       const searchWrap = el('div', 'search-wrap'); this.search.type = 'search'; this.search.setAttribute('aria-label', 'Search vault by name');
-      searchWrap.append(icon('search', 17), this.search, el('kbd', 'search-hint', '/'));
+      searchWrap.append(icon('search'), this.search, keys('/'));
       const palette = iconButton('Command palette (Ctrl or Command K)', 'command', () => this.palette());
       const settings = iconButton('Settings (Ctrl or Command comma)', 'settings', () => this.settings());
       header.append(brand, searchWrap, palette, settings, this.newButton);
@@ -79,21 +81,23 @@ namespace GH {
     }
     private renderList(): void {
       const previousId = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('tr[data-item-id]')?.dataset.itemId;
-      this.tableRegion.replaceChildren(); const shown = this.view();
+      this.tableRegion.replaceChildren(); this.emptyDial = null; const shown = this.view();
       const ready = this.items.filter(canReveal).length; this.counter.textContent = `${this.items.length} ${this.items.length === 1 ? 'item' : 'items'}${ready ? ` · ${ready} ready` : ''}`;
       for (const chip of Array.from(this.filterGroup.querySelectorAll<HTMLElement>('[data-filter]'))) chip.setAttribute('aria-pressed', String(chip.dataset.filter === this.preferences.filter));
       if (this.fault) { this.tableRegion.append(problemPanel(this.fault, () => { void this.start(); })); return; }
       if (this.loading) { const status = el('div', 'empty-state', 'Opening your local vault…'); status.setAttribute('role', 'status'); this.tableRegion.append(status); return; }
       if (!shown.length) {
-        const empty = el('section', 'empty-state'); empty.append(this.items.length ? icon('search', 28) : el('span', 'empty-orb'), el('h3', '', this.items.length ? 'No matching locks' : 'No locks yet'), el('p', 'muted', this.items.length ? 'Try another name or change the filter.' : 'Keep a secret or file unavailable until a future time.'));
-        if (this.items.length) empty.append(button('Clear search and filters', () => { this.search.value = ''; this.query = ''; this.preferences.filter = 'all'; this.renderList(); this.savePreferences(); }));
+        const empty = el('section', this.items.length ? 'empty-state no-match' : 'empty-state');
+        if (this.items.length) empty.append(el('h3', '', 'No matching locks'), el('p', '', 'Try another name or change the filter'), button('Clear search and filters', () => { this.search.value = ''; this.query = ''; this.preferences.filter = 'all'; this.renderList(); this.savePreferences(); }));
         else {
-          const actions = el('div', 'empty-actions'); actions.append(button('Create your first lock', () => openNewLock(() => { void this.refresh(); }), 'primary', 'plus'), el('kbd', '', 'Ctrl / ⌘ N'));
+          // The moment: a watch dial showing the time now, the thing every lock is measured from.
+          this.emptyDial = dial(144); this.emptyDial.element.classList.add('empty-dial'); this.emptyDial.set(Date.now() / 1000);
+          const actions = el('div', 'empty-actions'); actions.append(button('Create your first lock', () => openNewLock(() => { void this.refresh(); }), 'primary', 'plus'), keys('Mod', 'N'));
           const steps = el('ol', 'empty-steps'); steps.setAttribute('aria-label', 'How a lock works');
-          for (const [index, title, text] of [['01', 'Choose', 'A secret you type, or a file on this device.'], ['02', 'Seal', 'Encrypted here to a future drand round. Plaintext and ciphertext stay on this device.'], ['03', 'Reveal', 'Opens only after that round’s signature is published and verified.']]) {
+          for (const [index, title, text] of [['1', 'Choose', 'A secret you type, or a file on this device'], ['2', 'Seal', 'Encrypted here to a future drand round, with nothing uploaded'], ['3', 'Reveal', 'Opens only after that round’s signature is published and verified']]) {
             const step = el('li'); step.append(el('span', 'step-index', index), el('span', 'step-title', title), el('span', 'step-text', text)); steps.append(step);
           }
-          empty.append(actions, steps);
+          empty.append(this.emptyDial.element, el('h3', '', 'Seal a secret until a time you choose'), el('p', '', 'It stays on this device and opens only after drand publishes the signature for that moment'), actions, steps);
         }
         this.tableRegion.append(empty); return;
       }
@@ -111,7 +115,7 @@ namespace GH {
         const row = el('tr', item.id === this.selected ? 'selected' : ''); row.dataset.itemId = item.id;
         row.tabIndex = item.id === focusId ? 0 : -1;
         row.setAttribute('aria-selected', String(item.id === this.selected)); row.setAttribute('aria-label', `${item.name}, ${item.type}, ${STATE_LABELS[displayedState(item)]}, ${dateTime(item.unlock_at, true)}`);
-        const name = el('td', 'name-cell'); const identity = el('div', 'row-identity'); const mark = el('span', `type-icon ${item.type}`); mark.append(icon(item.type === 'secret' ? 'note' : 'file', 18));
+        const name = el('td', 'name-cell'); const identity = el('div', 'row-identity'); const mark = el('span', `type-icon ${item.type}`); mark.append(icon(item.type === 'secret' ? 'note' : 'file'));
         const names = el('div', 'row-names'); names.append(el('span', 'item-name', item.name)); if (item.filename && item.type === 'file') names.append(el('span', 'row-subtitle', item.filename)); identity.append(mark, names); name.append(identity);
         const type = el('td', 'type-cell', item.type === 'secret' ? 'Secret' : 'File'); const state = el('td', 'state-cell'); state.append(badge(displayedState(item)));
         const when = el('td', 'time-cell'); when.append(el('span', '', dateTime(item.unlock_at)), el('span', 'row-subtitle remaining', remainingTime(item.unlock_at))); row.append(name, type, state, when);
@@ -149,9 +153,15 @@ namespace GH {
       const item = this.current(); this.inspector.hidden = !this.inspectorOpen || !item; this.root.classList.toggle('has-inspector', !this.inspector.hidden);
       if (!item || !this.inspectorOpen) return; this.inspector.replaceChildren();
       const top = el('header', 'inspector-header'); top.append(el('span', 'section-label', 'Item details'), iconButton('Close item details', 'close', () => this.closeInspector()));
-      const identity = el('div', 'inspector-identity'); const mark = el('span', 'inspector-type'); mark.append(icon(item.type === 'secret' ? 'note' : 'file', 22));
+      const identity = el('div', 'inspector-identity'); const mark = el('span', 'inspector-type'); mark.append(icon(item.type === 'secret' ? 'note' : 'file'));
       identity.append(mark, el('h2', '', item.name), badge(displayedState(item)));
-      const metadata = el('dl', 'metadata'); metadata.append(detailPair('Type', item.type === 'secret' ? 'Secret' : 'File'), detailPair('Available after', dateTime(item.unlock_at, true)), detailPair('Time remaining', remainingTime(item.unlock_at)));
+      // The release block: the dial's hands show the release time, set large beside it.
+      const release = el('section', 'release'); release.setAttribute('aria-label', 'Release time');
+      const face = dial(56, `Release time ${timeOnly(item.unlock_at)}`, false); face.set(item.unlock_at);
+      const when = el('div', 'release-when'); when.append(el('p', 'release-label', 'Available after'), el('p', 'release-date', dateOnly(item.unlock_at)), el('p', 'release-time', timeOnly(item.unlock_at)));
+      const meta = el('div', 'release-meta'); meta.append(el('span', 'release-remaining', remainingTime(item.unlock_at)), el('span', 'release-round', item.target_round ? `Round ${item.target_round}` : 'Local timer'));
+      release.append(face.element, when, meta);
+      const metadata = el('dl', 'metadata'); metadata.append(detailPair('Type', item.type === 'secret' ? 'Secret' : 'File'));
       if (item.type === 'file') metadata.append(detailPair('Filename', item.filename ?? 'Not recorded'), detailPair('Size', sizeText(item.size)));
       const action = el('div', 'inspector-action');
       if (canReveal(item)) {
@@ -165,15 +175,15 @@ namespace GH {
         }
       } else {
         const due = item.unlock_at <= Date.now() / 1000;
-        action.append(el('p', 'availability-note', due ? 'Release time reached. Waiting for verified release material.' : 'Your item stays locked until its future release.'));
-        const check = button(due ? 'Check release / retry' : 'Check availability', () => { void this.check(item); }, due ? 'primary' : 'secondary', 'refresh'); check.dataset.operation = 'true'; check.disabled = operationCount > 0; action.append(check);
+        action.append(el('p', 'availability-note', due ? DUE_NOTE : LOCKED_NOTE));
+        const check = button(due ? 'Check again' : 'Check availability', () => { void this.check(item); }, 'secondary', 'refresh'); check.dataset.operation = 'true'; check.disabled = operationCount > 0; action.append(check);
       }
       const details = technical(); const diagnostics = el('dl'); diagnostics.append(detailPair('Network', item.mode === 'simple' ? 'Legacy local timer' : 'drand Quicknet'), detailPair('Target round', item.target_round ? String(item.target_round) : 'Not applicable', true), detailPair('Verification', item.verification.replaceAll('_', ' ')), detailPair('Public signature cached', item.cached_release ? 'Yes · checked again on use' : 'No'), detailPair('Schema', item.schema, true), detailPair('Bundle', item.bundle_version ?? 'Legacy soft record', true));
       if (item.anchor_round) diagnostics.append(detailPair('Sealing anchor round', String(item.anchor_round), true));
       diagnostics.append(detailPair('Record revision', item.id.slice(0, 16), true)); details.content.append(diagnostics);
       if (item.legacy_type !== 'text' && item.legacy_type !== 'large_file') details.content.append(el('p', 'muted', 'This older embedded entry is revealed as its stored text representation. It is not silently converted into a streaming file.'));
       const secondary = el('footer', 'inspector-secondary'); const remove = button('Delete item…', () => { void confirmDelete(item, () => { void this.refresh(); }); }, 'danger-quiet', 'trash'); remove.dataset.operation = 'true'; remove.disabled = operationCount > 0; secondary.append(remove);
-      const scroll = el('div', 'inspector-content'); scroll.append(identity, metadata, action, details.element, secondary); this.inspector.append(top, scroll);
+      const scroll = el('div', 'inspector-content'); scroll.append(identity, release, metadata, action, details.element, secondary); this.inspector.append(top, scroll);
     }
     private closeInspector(): void { this.inspectorOpen = false; this.renderInspector(); if (this.selected) this.row(this.selected)?.focus(); }
     private async check(item: Item): Promise<void> {
@@ -187,6 +197,7 @@ namespace GH {
     }
     private updateTimeLabels(): void {
       if (document.hidden) return;
+      this.emptyDial?.set(Date.now() / 1000);
       const rows = new Map(Array.from(this.tableRegion.querySelectorAll<HTMLElement>('tr[data-item-id]')).map(row => [row.dataset.itemId, row]));
       for (const item of this.view()) {
         const row = rows.get(item.id); if (!row) continue;
@@ -202,12 +213,11 @@ namespace GH {
         const note = this.inspector.querySelector('.availability-note');
         if (note) {
           const due = item.unlock_at <= Date.now() / 1000;
-          note.textContent = due ? 'Release time reached. Waiting for verified release material.' : 'Your item stays locked until its future release.';
+          note.textContent = due ? DUE_NOTE : LOCKED_NOTE;
           const label = this.inspector.querySelector('.inspector-action button span');
-          if (label) label.textContent = due ? 'Check release / retry' : 'Check availability';
+          if (label) label.textContent = due ? 'Check again' : 'Check availability';
         }
-        const pair = Array.from(this.inspector.querySelectorAll('.detail-pair')).find(node => node.querySelector('dt')?.textContent === 'Time remaining');
-        if (pair?.querySelector('dd')) pair.querySelector('dd')!.textContent = remainingTime(item.unlock_at);
+        const remaining = this.inspector.querySelector('.release-remaining'); if (remaining) remaining.textContent = remainingTime(item.unlock_at);
       }
     }
     private renderNetwork(): void {
@@ -247,27 +257,29 @@ namespace GH {
       document.addEventListener('pointerdown', outside); this.menuCleanup = close; menu.querySelector<HTMLButtonElement>('button')?.focus();
     }
     private palette(): void {
-      const modal = new Modal('Command palette', 'Quick actions'); const search = input('Find an action…'); search.setAttribute('aria-label', 'Find a command'); const list = el('div', 'command-list'); list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Commands'); let index = 0;
-      const commands: { label: string; shortcut: string; action: () => void }[] = [
-        { label: 'Create new lock', shortcut: 'Ctrl / ⌘ N', action: () => openNewLock(() => { void this.refresh(); }) },
-        { label: 'Lock a secret', shortcut: '', action: () => openNewLock(() => { void this.refresh(); }, 'secret') },
-        { label: 'Lock a file', shortcut: '', action: () => openNewLock(() => { void this.refresh(); }, 'file') },
-        { label: 'Search vault', shortcut: '/', action: () => this.search.focus() },
-        { label: 'Show ready items', shortcut: '', action: () => { this.preferences.filter = 'ready'; this.renderList(); this.savePreferences(); } },
-        { label: 'Show all items', shortcut: '', action: () => { this.preferences.filter = 'all'; this.renderList(); this.savePreferences(); } },
-        { label: 'Refresh vault', shortcut: '', action: () => { void this.refresh(); } },
-        { label: 'Open settings', shortcut: 'Ctrl / ⌘ ,', action: () => this.settings() },
-        { label: 'Toggle compact mode', shortcut: '', action: () => { this.preferences.density = this.preferences.density === 'compact' ? 'comfortable' : 'compact'; this.savePreferences(); } },
+      const modal = new Modal('Command palette'); const search = input('Find an action'); search.setAttribute('aria-label', 'Find a command'); const list = el('div', 'command-list'); list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Commands'); let index = 0;
+      const commands: { label: string; shortcut: string[]; action: () => void }[] = [
+        { label: 'Create new lock', shortcut: ['Mod', 'N'], action: () => openNewLock(() => { void this.refresh(); }) },
+        { label: 'Lock a secret', shortcut: [], action: () => openNewLock(() => { void this.refresh(); }, 'secret') },
+        { label: 'Lock a file', shortcut: [], action: () => openNewLock(() => { void this.refresh(); }, 'file') },
+        { label: 'Search vault', shortcut: ['/'], action: () => this.search.focus() },
+        { label: 'Show ready items', shortcut: [], action: () => { this.preferences.filter = 'ready'; this.renderList(); this.savePreferences(); } },
+        { label: 'Show all items', shortcut: [], action: () => { this.preferences.filter = 'all'; this.renderList(); this.savePreferences(); } },
+        { label: 'Refresh vault', shortcut: [], action: () => { void this.refresh(); } },
+        { label: 'Open settings', shortcut: ['Mod', ','], action: () => this.settings() },
+        { label: 'Toggle compact mode', shortcut: [], action: () => { this.preferences.density = this.preferences.density === 'compact' ? 'comfortable' : 'compact'; this.savePreferences(); } },
       ];
       let filtered = commands;
       const draw = () => {
         filtered = commands.filter(command => command.label.toLowerCase().includes(search.value.toLowerCase())); index = Math.min(index, Math.max(0, filtered.length - 1)); list.replaceChildren();
-        filtered.forEach((command, position) => { const option = button(command.label, () => { modal.close(); command.action(); }, 'command-option'); option.id = `command-${position}`; option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(position === index)); option.tabIndex = -1; if (command.shortcut) option.append(el('kbd', '', command.shortcut)); list.append(option); });
-        if (!filtered.length) list.append(el('p', 'muted', 'No matching commands.')); search.setAttribute('aria-activedescendant', filtered.length ? `command-${index}` : '');
+        filtered.forEach((command, position) => { const option = button(command.label, () => { modal.close(); command.action(); }, 'command-option'); option.id = `command-${position}`; option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(position === index)); option.tabIndex = -1; if (command.shortcut.length) option.append(keys(...command.shortcut)); list.append(option); });
+        if (!filtered.length) list.append(el('p', 'muted', 'No matching commands')); search.setAttribute('aria-activedescendant', filtered.length ? `command-${index}` : '');
       };
       search.setAttribute('role', 'combobox'); search.setAttribute('aria-expanded', 'true'); search.setAttribute('aria-autocomplete', 'list'); list.id = 'command-options'; search.setAttribute('aria-controls', list.id);
       search.addEventListener('input', () => { index = 0; draw(); }); search.addEventListener('keydown', event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); index = (index + (event.key === 'ArrowDown' ? 1 : filtered.length - 1)) % Math.max(1, filtered.length); draw(); } else if (event.key === 'Enter' && filtered[index]) { event.preventDefault(); modal.close(); filtered[index].action(); } });
-      modal.body.append(search, list); modal.footer.append(el('span', 'muted', '↑ ↓ to navigate · Enter to run · Esc to close')); draw(); window.setTimeout(() => search.focus(), 0);
+      const hints = el('div', 'palette-hints');
+      for (const [combo, label] of [[['↑', '↓'], 'Navigate'], [['Enter'], 'Run'], [['Esc'], 'Close']] as const) { const hint = el('span'); hint.append(keys(...combo), el('span', '', label)); hints.append(hint); }
+      modal.body.append(search, list); modal.footer.append(hints); draw(); window.setTimeout(() => search.focus(), 0);
     }
     private keyboard(event: KeyboardEvent): void {
       if (currentModal || this.menu) return;
