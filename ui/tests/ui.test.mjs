@@ -25,6 +25,23 @@ test('500 items: name search, sorting, keyboard and compact density', async () =
   } finally { await ui.close(); }
 });
 
+test('a preference save in flight does not block opening a row', async () => {
+  // The save stays pending, as on a slow disk, so Enter always lands inside it.
+  const ui = await openUI({ holdPreferences: true });
+  try {
+    const { page } = ui;
+    await page.getByRole('button', { name: 'Sort by name', exact: true }).click();
+    await page.waitForFunction(() => window.__ghMock.calls.some(call => call.operation === 'set_preferences'));
+    await page.locator('tbody tr').first().focus(); await page.keyboard.press('Enter');
+    assert.equal(await page.getByText('Wait for the current operation to finish.', { exact: true }).count(), 0);
+    await page.getByRole('complementary', { name: 'Item details' }).getByRole('heading', { name: 'A note for Friday', exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'New lock', exact: true }).isEnabled(), true);
+    assert.equal(await page.locator('.footer-status').textContent(), 'Local vault');
+    await page.evaluate(() => { window.__ghMock.holdPreferences = false; });
+    await page.waitForFunction(() => !Object.keys(window.__ghMock.jobs).length);
+  } finally { await ui.close(); }
+});
+
 test('filter chips apply in one click and expose their pressed state', async () => {
   const ui = await openUI({ count: 30 });
   try {

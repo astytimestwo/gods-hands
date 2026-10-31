@@ -63,6 +63,24 @@ test('requests serialize while privacy cleanup bypasses the work queue', async (
   assert.deepEqual(operations, ['slow', 'next']);
 });
 
+test('preference writes keep their place in the queue without counting as operations', async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const operations = [];
+  const { GH, events } = boundary({
+    async submit(operation) { operations.push(operation); if (operation === 'set_preferences') await held; return { ok: true, job_id: operation }; },
+    async poll(job) { return { ok: true, data: job }; },
+  });
+  const saved = GH.call('set_preferences', { preferences: {} }); const listed = GH.call('list_items');
+  await Promise.resolve();
+  assert.deepEqual(operations, ['set_preferences']);
+  assert.equal(GH.operationCount, 0);
+  release();
+  assert.deepEqual(await Promise.all([saved, listed]), ['set_preferences', 'list_items']);
+  assert.deepEqual(operations, ['set_preferences', 'list_items']);
+  assert.deepEqual(events, [1, 0]);
+});
+
 test('missing bridge and safe backend errors are not silently treated as success', async () => {
   await assert.rejects(boundary().GH.call('list_items'), error => error.problem.code === 'BRIDGE_UNAVAILABLE');
   const safe = { code: 'NETWORK_ERROR', title: 'Quicknet unavailable' };

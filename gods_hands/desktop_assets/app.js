@@ -136,11 +136,14 @@
         return api;
     }
     function call(operation, payload = {}) {
+        const counted = operation !== 'set_preferences';
         const execute = async ()=>{
-            GH.operationCount++;
-            window.dispatchEvent(new CustomEvent('gh-busy', {
-                detail: GH.operationCount
-            }));
+            if (counted) {
+                GH.operationCount++;
+                window.dispatchEvent(new CustomEvent('gh-busy', {
+                    detail: GH.operationCount
+                }));
+            }
             try {
                 const api = nativeAPI();
                 const start = await api.submit(operation, payload);
@@ -157,10 +160,12 @@
                 throw new ServiceFailure(localProblem('BRIDGE_ERROR', 'The desktop connection was interrupted', 'The write state is uncertain. Reopen the application and refresh before retrying.'));
             } finally{
                 if ('secret' in payload) payload.secret = '';
-                GH.operationCount--;
-                window.dispatchEvent(new CustomEvent('gh-busy', {
-                    detail: GH.operationCount
-                }));
+                if (counted) {
+                    GH.operationCount--;
+                    window.dispatchEvent(new CustomEvent('gh-busy', {
+                        detail: GH.operationCount
+                    }));
+                }
             }
         };
         const result = queue.then(execute, execute);
