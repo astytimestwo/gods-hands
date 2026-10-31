@@ -4,6 +4,7 @@
 
 - Rework the desktop GUI against the unslop checklist. The gradient orb, the gradient header line, uppercase mono labels and all-pill controls are gone. Surfaces are graphite with one blued-steel accent for selection and focus, labels are sentence case, corners are sized to their element, and shortcuts appear as keycaps. States show as a dot and a label, colored only for Ready, Time reached or Waiting, and errors.
 - A watch dial whose hands point at real times is now the product's mark: the logo, the empty vault (showing the current time), the review step, and a new release block in the item panel that sets the available-after date large beside its drand round. The empty vault now says what a lock does. "Check release / retry" is now "Check again".
+- Changing the sort, filter or density no longer blocks vault actions for a moment. Saving those view preferences used to count as a running operation, so pressing Enter on a row right after a sort could be refused with "Wait for the current operation to finish", New lock switched off and the footer flashed "Working locally…".
 
 ## 2.0.0 — 2026-10-08 (alpha)
 
