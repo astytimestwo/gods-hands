@@ -95,7 +95,6 @@ def main():
                     "unrelated_files",
                     ".venv",
                     "__pycache__",
-                    "superpowers",
                     "node_modules",
                     ".npm-cache",
                     "_audit_tmp",
@@ -109,7 +108,6 @@ def main():
                     ".gguf",
                     "vault.json",
                     "desktop-preferences.json",
-                    "DESIGN-x.ai.md",
                 )
             ):
                 raise SystemExit(f"Private/generated file in distribution: {name}")

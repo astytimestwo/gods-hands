@@ -12,7 +12,5 @@ prune ui/.npm-cache
 prune ui/test-results
 prune ui/playwright-report
 prune _audit_tmp
-exclude docs/DESIGN-x.ai.md
-prune docs/superpowers
 prune unrelated_files
 global-exclude *.pyc *.enc *.gguf vault.json

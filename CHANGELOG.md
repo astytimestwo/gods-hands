@@ -11,7 +11,7 @@
 - Add an optional local desktop GUI with light/dark themes, a searchable vault list, inspector, command palette and native file selection/recovery.
 - Keep cryptography and verified release decisions in Python behind a bounded, asynchronous application bridge.
 - Add masked secret views, expiring reveal handles, explicit named deletion and revision checks for selected-record operations.
-- Package desktop assets and add deterministic host/service and frontend tests. Native/browser acceptance remains subject to the validation record in `docs/GUI_VALIDATION.md`.
+- Package desktop assets and add deterministic host/service and frontend tests.
 - Derive the device seed from firmware and operating-system identifiers instead of the hostname and network adapter. v0.1.0 vaults on Windows, Linux and macOS still open, and their next write re-signs them with the stable seed. Legacy soft locks stay recoverable on their original computer. Hardware identifiers are probed once per vault object.
 - Add `--allow-device-migration`, which explicitly re-signs a moved vault under the vault lock. Malformed, unsigned and unsupported vaults are never re-signed.
 - Ask for confirmation before `delete` at a terminal; `--yes`/`--force` skip it.

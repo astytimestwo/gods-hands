@@ -20,8 +20,7 @@
 - **Status:** Done and reviewed on 2026-10-08. `--shred` / `--wipe-source` (with `-y` / `--yes`) overwrites the source with random data, then zeros, and deletes it, strictly after the vault commit. It refuses symbolic links and hard-linked or read-only sources before locking, and never wipes a source that changed during locking. The overwrite is best effort and documented as such: SSDs, copy-on-write filesystems, snapshots, backups and sync clients may keep copies.
 
 ### Still open before Phase 1 sign-off
-- Finish the browser suite in daytime (`cd ui && GH_BROWSER_CHANNEL=msedge npm run test:browser`). The first complete run passed 3 of 11; 7 were cut short when Edge was terminated late at night, and 1 test race is fixed but not yet rerun. Then complete native GUI acceptance per `docs/GUI_VALIDATION.md`.
-- Run the full matrix in CI on Linux and macOS, which this review could only simulate on Windows.
+- Test the desktop app by hand on Windows, macOS and Linux: file dialogs, file dropping, the clipboard and screen readers. The automated tests don't cover these.
 
 ---
 

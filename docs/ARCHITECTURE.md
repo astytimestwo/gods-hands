@@ -4,7 +4,7 @@ CLI calls Vault for persistence, DrandClient for pinned Quicknet relay reads, an
 
 The optional desktop frontend calls `ApplicationService` through `DesktopBridge`, not through CLI output. pywebview loads packaged TypeScript-generated JavaScript and CSS from an in-memory HTML document, with no HTTP application server. An exact operation/field allowlist exposes only submit, poll and immediate secret cleanup; one worker performs network, crypto and file work. Native picker/drop results become expiring opaque file handles. The renderer cannot pass arbitrary source or destination paths to vault operations.
 
-`Vault.inspect_items` authenticates metadata without returning keys/ciphertext; `check_release` verifies availability without revealing plaintext. Record revisions bind frontend selections to a specific encrypted record. Reveal, recovery and deletion can reject a changed record while preserving existing CLI defaults. No cryptographic format changes are introduced by the GUI. See [desktop architecture and invariants](GUI_IMPLEMENTATION.md) and [validation evidence](GUI_VALIDATION.md).
+`Vault.inspect_items` authenticates metadata without returning keys/ciphertext; `check_release` verifies availability without revealing plaintext. Record revisions bind frontend selections to a specific encrypted record. Reveal, recovery and deletion can reject a changed record while preserving existing CLI defaults. No cryptographic format changes are introduced by the GUI.
 
 Every new lock generates a random 32-byte key. Text uses Fernet; files use AES-256-CTR with HMAC-SHA256 and separate HKDF-derived keys. The key is wrapped to a future Quicknet round. Two verified relay views corroborate selection; the sealing margin is checked immediately before metadata replacement. After release the exact-round signature and FullIdent consistency proof are verified before returning a key.
 
@@ -32,4 +32,4 @@ Writes hold a process lock, use unique sibling temporary files, flush/fsync and 
 
 Only schema 7 is accepted. Existing soft entries remain revealable. Old permanent flags are ignored and removed on write; schema 5/6 is rejected without mutation.
 
-The round-1000 signature is an independently published Quicknet vector. Golden ciphertext is a project regression fixture, not independent proof of correctness. Review must cover FullIdent domains/serialization, scalar sampling, entropy, side channels, relay freshness, resource bounds, filesystem races and crash recovery. The historical pre-v7 audit is rationale only.
+The round-1000 signature is an independently published Quicknet vector. Golden ciphertext is a project regression fixture, not independent proof of correctness. Review must cover FullIdent domains/serialization, scalar sampling, entropy, side channels, relay freshness, resource bounds, filesystem races and crash recovery.

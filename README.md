@@ -170,12 +170,13 @@ See the [security policy](SECURITY.md) to report a problem.
 
 ## Development
 
+- [Roadmap](ROADMAP.md) — what's planned next
 - [Contributing](CONTRIBUTING.md) — setup, tests and checks
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together
 - [Release checklist](docs/RELEASE.md)
 - [Changelog](CHANGELOG.md)
 
-The code lives in `gods_hands/`, the tests in `tests/`, and the desktop interface source in `ui/`. The [historical audit](docs/SECURITY_AUDIT_AND_REPO_HANDOVER.md) covers an earlier revision, not this release.
+The code lives in `gods_hands/`, the tests in `tests/`, and the desktop interface source in `ui/`.
 
 ## License
 

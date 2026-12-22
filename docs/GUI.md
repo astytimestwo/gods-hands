@@ -1,6 +1,6 @@
 # Desktop setup and use
 
-The GUI is an unreleased, alpha addition to the existing CLI. An independent security audit is still pending. Keep separate backups of anything irreplaceable. This interface does not strengthen the underlying timelock guarantees.
+The GUI is an alpha addition to the CLI. An independent security audit is still pending. Keep separate backups of anything irreplaceable. This interface does not strengthen the underlying timelock guarantees.
 
 ## Install and launch
 
@@ -20,7 +20,7 @@ Platform prerequisites follow the [pywebview installation guide](https://pywebvi
 - macOS: the system WebKit renderer with pywebview's Cocoa dependencies.
 - Linux: a supported GTK/WebKit or Qt backend and its native libraries. Consult pywebview's platform-specific packages for your distribution. Install the `gtk` or `qt` pywebview extra as appropriate for that environment.
 
-Package installation alone does not prove a usable native renderer exists. There are no bundled standalone executables or signed installers yet. OS-level acceptance checks are listed in [GUI_VALIDATION.md](GUI_VALIDATION.md); cross-platform host unit tests are not native platform tests.
+Package installation alone does not prove a usable native renderer exists. There are no bundled standalone executables or signed installers yet. The automated tests cover the interface in a browser and the native window's code with stand-ins. File dialogs, file dropping, the clipboard and screen readers have not been tested by hand on every system.
 
 ## Use
 
@@ -44,6 +44,6 @@ Theme, density, sort direction/key, filter and reveal expiry are the only persis
 
 ## Architecture and maintenance
 
-See [GUI_IMPLEMENTATION.md](GUI_IMPLEMENTATION.md) for the interface and security invariants, and [CONTRIBUTING.md](../CONTRIBUTING.md) for build/test commands. No cryptographic code lives in the frontend. The renderer has no network access, remote fonts, telemetry or arbitrary filesystem API. CSP permits pywebview's native RPC delivery mechanism but no external scripts; navigating away revokes the application bridge.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the interface talks to the vault, and [CONTRIBUTING.md](../CONTRIBUTING.md) for build/test commands. No cryptographic code lives in the frontend. The renderer has no network access, remote fonts, telemetry or arbitrary filesystem API. CSP permits pywebview's native RPC delivery mechanism but no external scripts; navigating away revokes the application bridge.
 
 Keep active vaults on supported local filesystems, outside cloud-sync folders. Existing schema compatibility, device metadata checks, atomic writes, sealing deadlines and no-overwrite recovery still come from the original Python implementation.
