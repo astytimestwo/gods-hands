@@ -18,8 +18,7 @@ QUICKNET_ROUND_1000_SIGNATURE = bytes.fromhex(
 )
 
 
-def _fixed_machine_id(_self, reject_garbage=True):
-    del reject_garbage
+def _fixed_machine_id(*_args, **_kwargs):
     return FIXED_MACHINE_SEED
 
 

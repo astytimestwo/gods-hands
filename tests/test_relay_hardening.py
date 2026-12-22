@@ -1,6 +1,8 @@
 """Transport and resource bounds without live relay access."""
 
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +21,7 @@ from tests.test_drand_client import _payload
         (200, json.dumps(_payload()).encode(), "ok"),
         (301, b"", "error"),
         (404, b"", "not_found"),
+        (425, b"Requested future beacon", "not_found"),
         (200, b"x" * 17000, "error"),
         (200, b"{", "error"),
         (200, b"[]", "error"),
@@ -147,3 +150,66 @@ def test_rounding_never_selects_an_earlier_publication(timestamp):
     round_number = Client.time_to_round(timestamp)
     assert Client.round_to_time(round_number) >= timestamp
     assert round_number == 1 or Client.round_to_time(round_number - 1) < timestamp
+
+
+def test_a_trickling_relay_cannot_hold_up_the_query(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(Client, "RELAYS", ("slow", "a", "b"))
+
+    def query(relay, *a):
+        if relay == "slow":
+            release.wait(30)
+        return "ok", _payload(), None
+
+    monkeypatch.setattr(Client, "_request_one", query)
+    started = time.monotonic()
+    try:
+        results = Client._query_relays("public/latest", 0.2)
+    finally:
+        release.set()
+    assert time.monotonic() - started < 5
+    assert {r[0] for r in results if r[1] == "ok"} == {"a", "b"}
+    assert ("slow", "error", None, "relay exceeded the query deadline") in results
+
+
+def test_a_fixed_round_does_not_wait_for_slower_relays(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(Client, "RELAYS", ("slow", "bad", "good"))
+
+    def query(relay, *a):
+        if relay == "slow":
+            release.wait(30)
+        return "ok", dict(_payload(), round=1000 if relay == "good" else 7), None
+
+    monkeypatch.setattr(Client, "_request_one", query)
+    started = time.monotonic()
+    try:
+        assert Client.get_round(1000, 20) == _payload()
+    finally:
+        release.set()
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    "status,offset,message",
+    [
+        ("error", -60, "not due yet"),
+        ("not_found", 60, "Check the clock"),
+        ("error", 60, "published round"),
+    ],
+)
+def test_unavailable_rounds_say_what_is_known(monkeypatch, status, offset, message):
+    monkeypatch.setattr(Client, "_query_relays", lambda *a: [("r", status, None, None)])
+    now = Client.round_to_time(1000) + offset
+    monkeypatch.setattr(dc.time, "time", lambda: now)
+    with pytest.raises(DrandError, match=message):
+        Client.get_round(1000)
+
+
+def test_relays_may_add_fields_or_drop_randomness():
+    extended = dict(_payload(), previous_signature="00")
+    minimal = {k: v for k, v in _payload().items() if k != "randomness"}
+    for payload in (extended, minimal):
+        assert Client._validate_payload_shape(payload, 1000)[0] == 1000
+    with pytest.raises(DrandError, match="missing fields"):
+        Client._validate_payload_shape({"round": 1000})

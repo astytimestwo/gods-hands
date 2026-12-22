@@ -1,7 +1,10 @@
 """CLI contracts: exit status, secret handling, filesystem output and launchers."""
 
 import io
+import os
 import runpy
+import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -261,3 +264,107 @@ def test_lock_file_wipe_with_yes_skips_prompt(fake, terminal, flags, capsys):
     assert terminal["prompts"] == []
     assert calls == [{"wipe_source": True}]
     assert "wiped the source file" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "text,minutes",
+    [("90", 90), ("1.5", 1.5), ("15m", 15), ("2h", 120), ("3D", 4320), ("1 w", 10080)],
+)
+def test_durations_accept_units(text, minutes):
+    args = cli.build_parser().parse_args(["lock", "note", text])
+    assert args.minutes == minutes
+
+
+@pytest.mark.parametrize("text", ["", "soon", "2 fortnights", "h", "-2h"])
+def test_bad_durations_are_explained(text, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.build_parser().parse_args(["lock", "note", "--", text])
+    assert exc.value.code == 2
+    assert "is not a duration" in capsys.readouterr().err
+
+
+def test_an_empty_vault_option_never_reaches_the_default(monkeypatch, tmp_path, capsys):
+    from gods_hands.vault_logic import Vault
+
+    monkeypatch.setattr(Vault, "DEFAULT_PATH", tmp_path / "vault.json")
+    monkeypatch.setattr(
+        Vault, "delete_lock", lambda *a, **k: pytest.fail("touched the default vault")
+    )
+    assert cli.main(["--vault", "", "delete", "note", "--yes"]) == 1
+    assert "Vault path is empty" in capsys.readouterr().err
+
+
+def test_list_points_out_a_missing_vault(tmp_path, capsys):
+    path = tmp_path / "typo.json"
+    assert cli.main(["--vault", str(path), "list"]) == 0
+    assert "No vault file exists yet" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_list_shows_the_date_and_escapes_control_characters(fake, capsys):
+    fake.items[0].update(
+        name="a\u202eb\x9bc \U0001f468\u200d\U0001f469", unlock_timestamp=0
+    )
+    assert cli.main(["list"]) == 0
+    output = capsys.readouterr().out
+    assert "a\\u202eb\\x9bc \U0001f468\u200d\U0001f469" in output
+    assert cli._format_date(0) in output
+    assert cli._format_date(None) == cli._format_date(1e30) == "-"
+
+
+def test_unlock_trims_the_name_like_lock_does(fake, capsys):
+    assert cli.main(["unlock", " note "]) == 0
+    assert "private content" in capsys.readouterr().out
+
+
+def test_output_may_be_a_folder(fake, tmp_path):
+    fake.items = [{"name": "file", "type": "large_file", "filename": "report.txt"}]
+    (tmp_path / "report.txt").write_text("existing", encoding="utf-8")
+    assert cli.main(["unlock", "file", "--output", str(tmp_path)]) == 0
+    assert fake.output == tmp_path.resolve() / "report (1).txt"
+
+
+def test_stdin_over_the_limit_is_never_cut_silently(monkeypatch):
+    monkeypatch.setattr(cli, "_MAX_STDIN_BYTES", 4)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("abcd\r\n"))
+    assert cli._read_secret(use_stdin=True) == "abcd"
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("abcd\r\nlost"))
+    with pytest.raises(ValueError, match="size limit"):
+        cli._read_secret(use_stdin=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+def test_termination_unwinds_and_restores_handlers(fake):
+    cleaned = []
+
+    def interrupted(*a, **k):
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            pytest.fail("the signal was not delivered")
+        finally:
+            cleaned.append(True)
+
+    fake.lock_large = interrupted
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["lock-file", "note", "source.pdf", "10"])
+    assert exc.value.code == 128 + signal.SIGTERM
+    assert cleaned == [True]
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX launcher")
+def test_launcher_works_through_a_symbolic_link(tmp_path):
+    launcher = Path(__file__).parents[1] / "run.sh"
+    link = tmp_path / "gods hands"
+    link.symlink_to(launcher)
+    result = subprocess.run(
+        ["bash", str(link), "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
+        },
+    )
+    assert result.stdout.startswith("gods-hands ")

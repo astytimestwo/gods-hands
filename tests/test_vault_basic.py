@@ -12,8 +12,7 @@ BASE_TIME = 2_000_000_000.0
 SOFT_LOCK_DAYS = 4 * 60 / 86_400
 
 
-def _fixed_machine_id(_self, reject_garbage=True):
-    del reject_garbage
+def _fixed_machine_id(*_args, **_kwargs):
     return FIXED_MACHINE_SEED
 
 

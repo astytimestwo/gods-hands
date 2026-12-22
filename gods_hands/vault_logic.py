@@ -38,8 +38,18 @@ _LINK_FALLBACK_ERRNOS: set[int] = {
         getattr(errno, "ENOTSUP", None),
         getattr(errno, "EOPNOTSUPP", None),
         getattr(errno, "EINVAL", None),
+        getattr(errno, "ENOSYS", None),  # some FUSE mounts
     )
     if isinstance(code, int)
+}
+
+# A directory fsync that the filesystem does not implement. The rename itself
+# has already happened, so this must not be reported as a failed change.
+_DIRECTORY_SYNC_UNSUPPORTED: set[int] = {
+    errno.EINVAL,
+    errno.ENOSYS,
+    errno.ENOTSUP,
+    errno.EOPNOTSUPP,
 }
 
 _LINK_FALLBACK_WINERRORS: set[int] = {
@@ -116,10 +126,13 @@ def _is_valid_uuid(value: str) -> bool:
 def _default_data_dir() -> Path:
     """Return the normal per-user application data directory."""
     if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        variable, fallback = "LOCALAPPDATA", Path.home() / "AppData" / "Local"
     else:
-        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    return base / "GodsHands"
+        variable, fallback = "XDG_DATA_HOME", Path.home() / ".local" / "share"
+    # The XDG specification says to ignore empty and relative values. Honouring
+    # them would put the vault in whichever folder the command was started from.
+    configured = Path(os.environ.get(variable) or fallback)
+    return (configured if configured.is_absolute() else fallback) / "GodsHands"
 
 
 class Vault:
@@ -146,9 +159,15 @@ class Vault:
     )
 
     def __init__(self, file_path: str | None = None):
-        self.file_path = (
-            Path(file_path).expanduser().resolve() if file_path else self.DEFAULT_PATH
-        )
+        if file_path is None:
+            default = self.DEFAULT_PATH
+            # Saving replaces the file, which would silently detach a linked vault.
+            self.file_path = default.resolve() if default.is_symlink() else default
+        elif not str(file_path).strip():
+            # An unset shell variable must never fall through to the real vault.
+            raise ValueError("Vault path is empty.")
+        else:
+            self.file_path = Path(file_path).expanduser().resolve()
         # Writes always sign with the stable seed. ``_machine_seed`` becomes the
         # seed that authenticated the vault, preferred for legacy soft-lock keys.
         self._machine_seed = self._get_machine_id()
@@ -272,12 +291,21 @@ class Vault:
             info=b"GodsHands-v1-machine-seed",
         ).derive(material)
 
-    def _get_machine_id(self, reject_garbage: bool = True) -> bytes:
+    @staticmethod
+    def _system_info(processor: str | None) -> bytes:
+        name = platform.processor() if processor is None else processor
+        return f"{platform.machine()}-{name}".encode()
+
+    def _get_machine_id(
+        self, reject_garbage: bool = True, processor: str | None = ""
+    ) -> bytes:
         """Stable device seed from firmware and OS identifiers.
 
         Hostnames and network adapters are excluded because they change on
         ordinary machines; the adapter address is used only when the device
-        exposes no other identifier.
+        exposes no other identifier. The processor name is left empty: on Linux
+        it is whatever ``uname -p`` prints, which changes with a system update.
+        2.0.0 mixed it in, so older seeds are still derived with it when opening.
         """
         identifiers = self._usable_identifiers(
             self._windows_hardware_identifiers(), reject_garbage
@@ -288,10 +316,13 @@ class Vault:
                 identifiers.append(identifier)
         if not identifiers:
             identifiers.append(uuid.getnode().to_bytes(6, "big"))
-        system_info = f"{platform.machine()}-{platform.processor()}".encode()
-        return self._derive_device_seed(b"|".join(identifiers) + system_info)
+        return self._derive_device_seed(
+            b"|".join(identifiers) + self._system_info(processor)
+        )
 
-    def _get_legacy_v2_machine_id(self, reject_garbage: bool = True) -> bytes:
+    def _get_legacy_v2_machine_id(
+        self, reject_garbage: bool = True, processor: str | None = None
+    ) -> bytes:
         """The exact v0.1.0 seed: firmware IDs, adapter address and hostname.
 
         It only authenticates vaults written by v0.1.0 and earlier and recovers
@@ -302,8 +333,24 @@ class Vault:
         )
         identifiers.append(uuid.getnode().to_bytes(6, "big"))
         hostname = platform.node().encode("utf-8")
-        system_info = f"{platform.machine()}-{platform.processor()}".encode()
-        return self._derive_device_seed(b"|".join(identifiers) + hostname + system_info)
+        return self._derive_device_seed(
+            b"|".join(identifiers) + hostname + self._system_info(processor)
+        )
+
+    def _previous_seeds(self) -> Iterator[bytes]:
+        """Seeds that earlier releases may have used here, likeliest first.
+
+        Each is tried with every processor name this computer may have reported
+        at the time: the current one, none, and the plain machine architecture.
+        """
+        processors = (None, "", platform.machine())
+        for processor in processors:
+            yield self._get_machine_id(processor=processor)
+        for processor in processors:
+            for reject_garbage in (True, False):
+                yield self._get_legacy_v2_machine_id(
+                    reject_garbage=reject_garbage, processor=processor
+                )
 
     @staticmethod
     def _get_legacy_machine_id() -> bytes:
@@ -327,7 +374,18 @@ class Vault:
             raise ValueError(f"Name cannot exceed {cls.MAX_NAME_CHARS} characters.")
         if any(ord(character) < 32 or ord(character) == 127 for character in name):
             raise ValueError("Name cannot contain control characters.")
+        cls._require_storable(name, "Name")
         return name
+
+    @staticmethod
+    def _require_storable(text: str, label: str) -> None:
+        """Reject undecodable bytes (surrogates), which JSON storage cannot hold."""
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError(
+                f"{label} contains bytes that are not valid text; rename it first."
+            ) from exc
 
     @classmethod
     def _validate_duration(cls, days: Any) -> float:
@@ -426,7 +484,7 @@ class Vault:
                 raise VaultError(f"Tlock item {key!r} is not pinned to quicknet.")
             if wrapped.get("version") == TLockEngine.FORMAT_VERSION:
                 try:
-                    TLockEngine.validate_bundle(wrapped)
+                    TLockEngine.validate_bundle_fields(wrapped)
                 except TLockError as exc:
                     raise VaultError(f"Tlock item {key!r} is malformed: {exc}") from exc
                 anchor_round = item.get("anchor_round")
@@ -475,10 +533,14 @@ class Vault:
 
     # -- inter-process persistence -----------------------------------------
 
+    def _ensure_folder(self) -> None:
+        """Create the vault folder, private to this user when it is new."""
+        self.file_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
     @contextmanager
     def _exclusive_lock(self) -> Iterator[None]:
         """Serialize read-modify-write transactions across local processes."""
-        self.file_path.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_folder()
         lock_path = self.file_path.with_name(f".{self.file_path.name}.lock")
         if lock_path.is_symlink():
             raise VaultError("Vault lock must not be a symbolic link.")
@@ -598,15 +660,14 @@ class Vault:
         return self._validate_document(data)
 
     def _authenticate(self, data: Mapping[str, Any], stored_hmac: str) -> None:
-        """Verify the metadata tag with the stable seed or a v0.1.0 seed.
+        """Verify the metadata tag with the stable seed or an earlier release's.
 
-        A vault signed with a v0.1.0 seed is accepted as is; the next write
+        A vault signed with an earlier seed is accepted as is; the next write
         re-signs it with the stable seed. Nothing is written here.
         """
         if _hmac.compare_digest(self._compute_vault_hmac(data), stored_hmac):
             return
-        for reject_garbage in (True, False):
-            seed = self._get_legacy_v2_machine_id(reject_garbage=reject_garbage)
+        for seed in self._previous_seeds():
             tag = self._compute_hmac_with_key(data, self._integrity_key(seed))
             if _hmac.compare_digest(tag, stored_hmac):
                 self._machine_seed = seed
@@ -633,9 +694,8 @@ class Vault:
         if len(encoded.encode("utf-8")) > self.MAX_VAULT_BYTES:
             raise VaultError("Vault exceeds the supported metadata size limit.")
 
+        self._ensure_folder()
         parent = self.file_path.parent
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-
         descriptor, temp_name = tempfile.mkstemp(
             prefix=f".{self.file_path.name}.", suffix=".tmp", dir=parent
         )
@@ -655,7 +715,7 @@ class Vault:
                 raise VaultError(
                     "Sealing deadline elapsed before commit; retry the lock."
                 )
-            os.replace(temp_path, self.file_path)
+            self._replace_file(temp_path, self.file_path)
             if os.name != "nt":
                 try:
                     os.chmod(self.file_path, 0o600)
@@ -665,13 +725,42 @@ class Vault:
                 directory_fd = os.open(parent, os.O_RDONLY)
                 try:
                     os.fsync(directory_fd)
+                except OSError as exc:
+                    if exc.errno not in _DIRECTORY_SYNC_UNSUPPORTED:
+                        raise
                 finally:
                     os.close(directory_fd)
-        except Exception:
+        except BaseException:  # including Ctrl+C: never leave a partial file
             if descriptor >= 0:
                 os.close(descriptor)
             temp_path.unlink(missing_ok=True)
             raise
+
+    @staticmethod
+    def _replace_file(source: Path, destination: Path) -> None:
+        """Atomic rename that waits out a brief Windows sharing violation.
+
+        Another process reading the vault (the desktop app, antivirus, a sync
+        client) makes the rename fail there for a moment.
+        """
+        attempts = 10 if os.name == "nt" else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                os.replace(source, destination)
+                return
+            except PermissionError:
+                if attempt == attempts:
+                    raise
+                time.sleep(0.05)
+
+    def _may_reference(self, enc_id: str) -> bool:
+        """Whether the saved vault mentions a payload; ``True`` when unsure."""
+        try:
+            return enc_id.encode("ascii") in self.file_path.read_bytes()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
 
     # -- key derivation and file format ------------------------------------
 
@@ -740,7 +829,7 @@ class Vault:
                 output.write(mac.digest())
                 output.flush()
                 os.fsync(output.fileno())
-        except Exception:
+        except BaseException:  # including Ctrl+C: never leave a partial file
             destination.unlink(missing_ok=True)
             raise
 
@@ -855,8 +944,10 @@ class Vault:
                 ).decryptor()
                 second_mac = _hmac.new(mac_key, digestmod=hashlib.sha256)
                 second_mac.update(iv if legacy else magic + iv)
+                # A fixed prefix: adding to the output's own name could exceed the
+                # filesystem's limit for a name that is itself valid.
                 descriptor, temp_name = tempfile.mkstemp(
-                    prefix=f".{destination.name}.",
+                    prefix=".godshands-",
                     suffix=".tmp",
                     dir=destination.parent,
                 )
@@ -893,29 +984,36 @@ class Vault:
                     raise VaultError(
                         f"Could not atomically create the output without overwriting it: {exc}"
                     ) from exc
-                try:
-                    with (
-                        open(destination, "xb") as out_final,
-                        open(temp_path, "rb") as in_temp,
-                    ):
-                        while chunk := in_temp.read(self.CHUNK_SIZE):
-                            out_final.write(chunk)
-                        out_final.flush()
-                        os.fsync(out_final.fileno())
-                except FileExistsError as dest_exc:
-                    raise VaultError(
-                        f"Destination already exists: {destination}"
-                    ) from dest_exc
-                except OSError as copy_exc:
-                    destination.unlink(missing_ok=True)
-                    raise VaultError(
-                        f"Could not atomically create the output without overwriting it: {copy_exc}"
-                    ) from copy_exc
+                self._copy_exclusively(temp_path, destination)
             temp_path.unlink()
             temp_path = None
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
+
+    def _copy_exclusively(self, source: Path, destination: Path) -> None:
+        """Copy to a new private file, removing it again if the copy is cut short."""
+        try:
+            output = open(  # noqa: SIM115 - closed by the with block below
+                destination,
+                "xb",
+                opener=lambda path, flags: os.open(path, flags, 0o600),
+            )
+        except FileExistsError as exc:
+            raise VaultError(f"Destination already exists: {destination}") from exc
+        except OSError as exc:
+            raise VaultError(f"Could not create the output: {exc}") from exc
+        try:
+            with output, open(source, "rb") as stream:
+                while chunk := stream.read(self.CHUNK_SIZE):
+                    output.write(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException as exc:
+            destination.unlink(missing_ok=True)
+            if isinstance(exc, OSError):
+                raise VaultError(f"Could not write the output: {exc}") from exc
+            raise
 
     # -- record key resolution ---------------------------------------------
 
@@ -932,16 +1030,7 @@ class Vault:
         Soft-lock keys stay bound to the seed that created them, which need not
         be the seed currently signing the vault metadata.
         """
-        seeds: list[bytes] = []
-        for seed in (
-            self._machine_seed,
-            self._get_machine_id(),
-            self._get_legacy_v2_machine_id(reject_garbage=True),
-            self._get_legacy_v2_machine_id(reject_garbage=False),
-        ):
-            if seed not in seeds:
-                seeds.append(seed)
-        return seeds
+        return list(dict.fromkeys((self._machine_seed, *self._previous_seeds())))
 
     def _simple_key(self, item: Mapping[str, Any]) -> bytes:
         unlock_timestamp = float(item["unlock_timestamp"])
@@ -1163,6 +1252,11 @@ class Vault:
             else "not_published",
         }
 
+    def _require_free_name(self, name: str) -> None:
+        """Fail before slow work; the locked transaction checks again."""
+        if name in self._load_raw()["items"]:
+            raise ValueError(f"An entry named {name!r} already exists.")
+
     def lock(
         self,
         name: str,
@@ -1183,6 +1277,8 @@ class Vault:
             raise ValueError(
                 f"Secret exceeds maximum size ({self.MAX_SECRET_BYTES // (1024 * 1024)} MB)."
             )
+
+        self._require_free_name(name)
 
         dek = os.urandom(32)
         secret_encrypted = (
@@ -1240,20 +1336,27 @@ class Vault:
         days = self._validate_duration(days)
         requested = Path(src_path).expanduser()
         source = requested.resolve()
+        if source.is_dir():
+            raise ValueError(
+                f"{str(src_path)!r} is a folder. Pack it into one file, such as a "
+                ".zip, and lock that."
+            )
         if not source.is_file():
             raise FileNotFoundError(f"Source file not found: {src_path}")
         safe_filename = Path(str(original_filename)).name
         if not safe_filename or safe_filename in {".", ".."}:
             raise ValueError("Original filename is invalid.")
+        self._require_storable(safe_filename, "The file's name")
         expected_source: tuple[int, int, int, int] | None = None
         if wipe_source:
             self._check_wipeable(requested, source)
             expected_source = self._file_identity(source)
+        self._require_free_name(name)
 
         file_key = os.urandom(32)
         enc_id = str(uuid.uuid4())
         final_payload = self._enc_path(enc_id)
-        final_payload.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_folder()
         staged_payload = final_payload.with_name(f".{enc_id}.{uuid.uuid4().hex}.tmp")
         self._stream_encrypt_file(source, staged_payload, file_key)
 
@@ -1283,12 +1386,15 @@ class Vault:
                 if name in data["items"]:
                     raise ValueError(f"An entry named {name!r} already exists.")
                 self._check_sealing_round(target_round)
-                os.replace(staged_payload, final_payload)
-                # Replacement may commit before fsync fails. Preserve ciphertext.
+                self._replace_file(staged_payload, final_payload)
                 data["items"][name] = record
                 self._save_raw(data, sealing_deadline=sealing_deadline)
-        except Exception:
+        except BaseException:
             staged_payload.unlink(missing_ok=True)
+            # Saving can commit and still report a failure afterwards, so keep any
+            # payload the vault may point to. Without its record it is just waste.
+            if not self._may_reference(enc_id):
+                final_payload.unlink(missing_ok=True)
             raise
 
         if expected_source is not None:
@@ -1397,6 +1503,8 @@ class Vault:
     def delete_lock(self, name: str, *, expected_revision: str | None = None) -> bool:
         """Remove an entry; delete the referenced payload after metadata commits."""
         name = self._normalize_name(name)
+        if not self.file_path.exists():
+            return False
         payload: Path | None = None
         with self._exclusive_lock():
             data = self._load_raw()
@@ -1438,7 +1546,21 @@ class Vault:
             document = self._read_document()
             if document is None:
                 return False
-            self._save_raw(self._validate_document(document[0]))
+            data = self._validate_document(document[0])
+            # Ordinary loads rely on the tag for this; here nothing vouches for it.
+            for name, item in data["items"].items():
+                wrapped = item.get("wrapped_dek")
+                if (
+                    isinstance(wrapped, Mapping)
+                    and wrapped.get("version") == TLockEngine.FORMAT_VERSION
+                ):
+                    try:
+                        TLockEngine.validate_bundle(wrapped)
+                    except TLockError as exc:
+                        raise VaultError(
+                            f"Tlock item {name!r} is malformed: {exc}"
+                        ) from exc
+            self._save_raw(data)
             return True
 
     def reset(self) -> None:

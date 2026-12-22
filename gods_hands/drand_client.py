@@ -6,8 +6,10 @@ import hashlib
 import json
 import logging
 import math
+import queue
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -24,6 +26,8 @@ from .drand_constants import (
 from .tlock_engine import TLockEngine, TLockError
 
 logger = logging.getLogger(__name__)
+
+_RelayResult = tuple[str, str, dict[str, Any] | None, str | None]
 
 
 class DrandError(Exception):
@@ -54,6 +58,7 @@ class DrandClient:
         "https://api3.drand.sh",
     )
     _TIMEOUT = 5
+    _CONNECT_TIMEOUT = 3.0
     _LATEST_QUORUM = 2
     _MAX_LATEST_LAG_ROUNDS = 2
     _SEALING_MARGIN_SECONDS = 30.0
@@ -91,7 +96,7 @@ class DrandClient:
 
     @classmethod
     def _request_one(
-        cls, relay: str, path: str, timeout: int
+        cls, relay: str, path: str, timeout: float
     ) -> tuple[str, dict[str, Any] | None, str | None]:
         """Return ``(status, data, detail)`` without allowing relay errors to escape."""
         url = f"{relay.rstrip('/')}/{cls.CHAIN_HASH}/{path.lstrip('/')}"
@@ -107,13 +112,14 @@ class DrandClient:
         try:
             response = requests.get(
                 url,
-                timeout=(min(timeout, 3.0), timeout),
+                timeout=(min(timeout, cls._CONNECT_TIMEOUT), timeout),
                 allow_redirects=False,
                 stream=True,
             )
             if 300 <= response.status_code < 400:
                 return "error", None, "relay redirects are refused"
-            if response.status_code == 404:
+            # Relays answer either 404 or 425 Too Early for an unpublished round.
+            if response.status_code in {404, 425}:
                 return "not_found", None, None
             response.raise_for_status()
             body = bytearray()
@@ -136,34 +142,58 @@ class DrandClient:
 
     @classmethod
     def _query_relays(
-        cls, path: str, timeout: int
-    ) -> list[tuple[str, str, dict[str, Any] | None, str | None]]:
-        """Query all mirrors concurrently so a stale first relay cannot dominate."""
-        results: list[tuple[str, str, dict[str, Any] | None, str | None]] = []
-        with ThreadPoolExecutor(max_workers=len(cls.RELAYS)) as pool:
-            future_to_relay = {
-                pool.submit(cls._request_one, relay, path, timeout): relay
-                for relay in cls.RELAYS
-            }
-            for future in as_completed(future_to_relay):
-                relay = future_to_relay[future]
-                try:
-                    status, data, detail = future.result()
-                except Exception as exc:  # noqa: BLE001 - worker boundary
-                    status, data, detail = "error", None, f"{type(exc).__name__}: {exc}"
-                results.append((relay, status, data, detail))
+        cls,
+        path: str,
+        timeout: float,
+        is_enough: Callable[[_RelayResult], bool] | None = None,
+    ) -> list[_RelayResult]:
+        """Query all mirrors concurrently so a stale first relay cannot dominate.
+
+        The whole query has one deadline. Socket timeouts restart on every byte,
+        so a relay that trickles its reply could otherwise hold up the others for
+        as long as it liked. Late relays are abandoned on daemon threads, which
+        also never delay interpreter exit. ``is_enough`` ends the wait early.
+        """
+        replies: queue.SimpleQueue[_RelayResult] = queue.SimpleQueue()
+
+        def ask(relay: str) -> None:
+            try:
+                status, data, detail = cls._request_one(relay, path, timeout)
+            except Exception as exc:  # noqa: BLE001 - worker boundary
+                status, data, detail = "error", None, f"{type(exc).__name__}: {exc}"
+            replies.put((relay, status, data, detail))
+
+        deadline = time.monotonic() + timeout + min(timeout, cls._CONNECT_TIMEOUT)
+        waiting = list(cls.RELAYS)
+        for relay in waiting:
+            threading.Thread(
+                target=ask, args=(relay,), name="drand-relay", daemon=True
+            ).start()
+
+        results: list[_RelayResult] = []
+        while waiting:
+            try:
+                reply = replies.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                results.extend(
+                    (relay, "error", None, "relay exceeded the query deadline")
+                    for relay in waiting
+                )
+                break
+            waiting.remove(reply[0])
+            results.append(reply)
+            if is_enough is not None and is_enough(reply):
+                break
         return results
 
     @classmethod
     def _validate_payload_shape(
         cls, data: dict[str, Any], expected_round: int | None = None
     ) -> tuple[int, bytes]:
-        if not isinstance(data, dict) or set(data) != {
-            "round",
-            "signature",
-            "randomness",
-        }:
-            raise DrandProtocolError("Beacon has unexpected or missing fields.")
+        # The signature is the proof. Relays may add fields or drop the derived
+        # randomness, and neither may lock people out of a published round.
+        if not isinstance(data, dict) or not {"round", "signature"} <= set(data):
+            raise DrandProtocolError("Beacon has missing fields.")
         round_number = data.get("round")
         if isinstance(round_number, bool) or not isinstance(round_number, int):
             raise DrandProtocolError("Beacon 'round' must be an integer.")
@@ -188,7 +218,9 @@ class DrandClient:
         if len(signature) != 48:
             raise DrandProtocolError("Beacon signature must decode to 48 bytes.")
 
-        randomness = data.get("randomness")
+        if "randomness" not in data:
+            return round_number, signature
+        randomness = data["randomness"]
         if not isinstance(randomness, str) or len(randomness) != 64:
             raise DrandProtocolError(
                 "Beacon randomness must be exactly 32 bytes of hex."
@@ -206,7 +238,7 @@ class DrandClient:
     @classmethod
     def _select_verified(
         cls,
-        results: list[tuple[str, str, dict[str, Any] | None, str | None]],
+        results: list[_RelayResult],
         expected_round: int | None = None,
     ) -> dict[str, Any] | None:
         verified = cls._verified_candidates(results, expected_round=expected_round)
@@ -215,7 +247,7 @@ class DrandClient:
     @classmethod
     def _verified_candidates(
         cls,
-        results: list[tuple[str, str, dict[str, Any] | None, str | None]],
+        results: list[_RelayResult],
         expected_round: int | None = None,
     ) -> list[tuple[int, str, dict[str, Any]]]:
         """Return every locally verified candidate, freshest first."""
@@ -293,14 +325,30 @@ class DrandClient:
         ):
             raise ValueError("Timeout must be positive.")
 
-        results = cls._query_relays(f"public/{round_number}", timeout)
+        # Any one verified signature settles a fixed round: it cannot be forged and
+        # cannot be stale, so there is no reason to wait for slower relays.
+        results = cls._query_relays(
+            f"public/{round_number}",
+            timeout,
+            lambda reply: bool(cls._verified_candidates([reply], round_number)),
+        )
         selected = cls._select_verified(results, expected_round=round_number)
         if selected is not None:
             return selected
 
         not_found = any(status == "not_found" for _, status, _, _ in results)
-        if not_found and time.time() < cls.round_to_time(round_number):
-            return None
+        if time.time() < cls.round_to_time(round_number):
+            if not_found:
+                return None
+            raise DrandOfflineError(
+                f"No relay could be reached to check round #{round_number}, "
+                "which is not due yet."
+            )
+        if not_found:
+            raise DrandOfflineError(
+                f"Relays have not published round #{round_number} yet, although this "
+                "computer's clock says it is due. Check the clock, then try again."
+            )
         raise DrandOfflineError(
             f"No relay returned a valid quicknet beacon for published round #{round_number}."
         )

@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any, cast
 
 from py_ecc.bls.hash_to_curve import hash_to_G1
@@ -211,6 +212,18 @@ class TLockEngine:
     def verify_round_signature(cls, round_number: int, signature_bytes: Any):
         """Verify a quicknet threshold signature against its exact round."""
         round_number = cls._validate_round(round_number)
+        if not isinstance(signature_bytes, (bytes, bytearray, memoryview)):
+            raise TLockError("Round signature must be bytes-like.")
+        return cls._verified_signature(round_number, bytes(signature_bytes))
+
+    @classmethod
+    @lru_cache(maxsize=64)
+    def _verified_signature(cls, round_number: int, signature_bytes: bytes):
+        """Pairing check, remembered per process for (round, signature) pairs.
+
+        A pairing costs over half a second and one unlock meets the same public
+        pair several times. Failures raise, and raised results are never cached.
+        """
         signature = cls._deserialize_signature(signature_bytes)
         public_key = cls._get_pk_g2()
         identity = cls._hash_round_to_g1(round_number)
@@ -225,8 +238,12 @@ class TLockEngine:
         return signature
 
     @classmethod
-    def validate_bundle(cls, wrapped: Any) -> tuple[int, Any, bytes, bytes]:
-        """Validate and decode a v2 bundle without attempting decryption."""
+    def validate_bundle_fields(cls, wrapped: Any) -> tuple[int, bytes, bytes, bytes]:
+        """Check a v2 bundle's fields and sizes, without any curve arithmetic.
+
+        This is cheap enough to run for every entry whenever a vault is loaded or
+        saved. ``validate_bundle`` adds the point check that decryption needs.
+        """
         if not isinstance(wrapped, Mapping):
             raise TLockError("Tlock bundle must be a JSON object.")
 
@@ -251,10 +268,16 @@ class TLockEngine:
             raise TLockError("Tlock bundle is for an untrusted drand chain.")
 
         round_number = cls._validate_round(wrapped["target_round"])
-        u_point = cls._deserialize_g2(wrapped["u"])
+        u = cls._decode_hex(wrapped["u"], "u", cls.G2_COMPRESSED_SIZE)
         v = cls._decode_hex(wrapped["v"], "v", cls.DEK_SIZE)
         w = cls._decode_hex(wrapped["w"], "w", cls.DEK_SIZE)
-        return round_number, u_point, v, w
+        return round_number, u, v, w
+
+    @classmethod
+    def validate_bundle(cls, wrapped: Any) -> tuple[int, Any, bytes, bytes]:
+        """Validate and decode a v2 bundle without attempting decryption."""
+        round_number, _u, v, w = cls.validate_bundle_fields(wrapped)
+        return round_number, cls._deserialize_g2(wrapped["u"]), v, w
 
     @classmethod
     def encrypt_dek(cls, dek: bytes, target_round: int) -> dict[str, Any]:

@@ -3,6 +3,13 @@
 import pytest
 
 from gods_hands.drand_client import DrandClient
+from gods_hands.tlock_engine import TLockEngine
+
+
+@pytest.fixture(autouse=True)
+def fresh_signature_cache():
+    """Verified signatures are remembered per process; tests must not share them."""
+    TLockEngine._verified_signature.cache_clear()
 
 
 @pytest.fixture(autouse=True)

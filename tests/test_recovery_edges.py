@@ -99,7 +99,9 @@ def test_device_metadata_fallback(vault, monkeypatch):
     monkeypatch.setattr(
         vault,
         "_get_legacy_v2_machine_id",
-        lambda reject_garbage=True: b"y" * 64 if reject_garbage else unfiltered,
+        lambda reject_garbage=True, **_kwargs: (
+            b"y" * 64 if reject_garbage else unfiltered
+        ),
     )
     assert vault._load_raw()["items"] == {}
     assert vault._machine_seed == unfiltered

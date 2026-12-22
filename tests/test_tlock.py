@@ -8,6 +8,7 @@ import pytest
 from py_ecc.bls.point_compression import compress_G1, compress_G2
 from py_ecc.optimized_bls12_381 import Z1, Z2, field_modulus
 
+from gods_hands import tlock_engine
 from gods_hands.drand_constants import CHAIN_HASH
 from gods_hands.tlock_engine import TLockEngine, TLockError
 
@@ -176,3 +177,21 @@ def test_vector_randomness_documentation_matches_signature_hash():
     import hashlib
 
     assert hashlib.sha256(QUICKNET_SIGNATURE).hexdigest() == QUICKNET_RANDOMNESS_HEX
+
+
+def test_a_verified_signature_is_paired_once_and_failures_are_not_kept(monkeypatch):
+    calls = []
+    real_pairing = tlock_engine.pairing
+
+    def counting(*args):
+        calls.append(args)
+        return real_pairing(*args)
+
+    monkeypatch.setattr(tlock_engine, "pairing", counting)
+    for _ in range(3):
+        TLockEngine.verify_round_signature(QUICKNET_ROUND, QUICKNET_SIGNATURE)
+    assert len(calls) == 2
+    for _ in range(2):
+        with pytest.raises(TLockError):
+            TLockEngine.verify_round_signature(QUICKNET_ROUND + 1, QUICKNET_SIGNATURE)
+    assert len(calls) == 6

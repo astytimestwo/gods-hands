@@ -86,7 +86,7 @@ def test_fixed_round_fails_over_from_invalid_signature_to_verified_relay():
     ) as query:
         selected = DrandClient.get_round(QUICKNET_ROUND, timeout=2)
 
-    query.assert_called_once_with(f"public/{QUICKNET_ROUND}", 2)
+    assert query.call_args.args[:2] == (f"public/{QUICKNET_ROUND}", 2)
     assert selected == authentic_payload
 
 
@@ -146,7 +146,7 @@ def test_published_round_404_never_silently_looks_future(now_offset):
     with (
         patch.object(DrandClient, "_query_relays", return_value=results),
         patch("gods_hands.drand_client.time.time", return_value=scheduled + now_offset),
-        pytest.raises(DrandOfflineError, match="published round #1000"),
+        pytest.raises(DrandOfflineError, match="not published round #1000 yet"),
     ):
         DrandClient.get_round(target_round)
 
