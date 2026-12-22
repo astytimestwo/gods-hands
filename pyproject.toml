@@ -22,7 +22,7 @@ classifiers = [
   "Topic :: Security :: Cryptography",
 ]
 dependencies = [
-  "cryptography==50.0.0",
+  "cryptography==51.0.1",
   "requests==2.34.2",
   "py-ecc==8.0.0",
 ]
@@ -31,13 +31,13 @@ dependencies = [
 gui = ["pywebview==6.2.1"]
 dev = [
   "build>=1.2,<2",
-  "pytest>=8,<9",
+  "pytest>=8,<10",
   "ruff>=0.9,<1",
   "pytest-cov>=6,<8",
   "hypothesis>=6,<7",
-  "mypy>=1.15,<2",
+  "mypy>=1.15,<3",
   "types-requests>=2,<3",
-  "twine>=6,<7",
+  "twine>=6,<8",
 ]
 security = [
   "bandit>=1.8,<2",
