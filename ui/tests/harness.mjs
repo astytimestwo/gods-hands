@@ -20,6 +20,7 @@ export async function openUI(options = {}) {
   const logs = []; const requests = [];
   page.on('console', message => logs.push(message.text())); page.on('pageerror', error => logs.push(error.message));
   page.on('request', request => requests.push(request.url()));
+  if (options.clock) await page.clock.install(); // lets a test jump past the 15-second refresh
   await page.addInitScript(mockService, options);
   await page.goto('about:blank'); await page.setContent(html);
   await page.getByRole('heading', { name: 'Vault', exact: true }).waitFor();
@@ -51,17 +52,17 @@ function mockService(options) {
     networkAvailable: !options.offline, releaseAvailable: options.releaseAvailable ?? false,
     network: { state: 'not_checked', checked_at: null, round: null },
     recoveryCorrupt: options.recoveryCorrupt ?? false, holdPreferences: options.holdPreferences ?? false,
-    secretInputPresent: false, deleted: false, fault: options.fault ?? null,
+    hold: null, secretInputPresent: false, deleted: false, fault: options.fault ?? null,
   };
   window.__ghMock = state;
   const fail = (code, title, message) => ({ ok: false, error: { code, title, message, safety: 'Encrypted data remains in place.', action: 'Refresh and retry.', diagnostic: code } });
   const perform = (operation, payload) => {
-    if (operation === 'settings') return { version: '2.0.0', release_stage: 'Alpha · independent audit pending', preferences: state.preferences, vault_path: '/local/GodsHands/vault.json', schema: '7.0-TLock', network: { state: 'not_checked', checked_at: null, round: null }, relays: ['https://api.drand.sh', 'https://api2.drand.sh'], chain_hash: '52db9ba70e0cc7cb', clipboard: 'Copies are not automatically cleared. Clipboard history and sync may retain them.', memory: 'Python and webviews cannot guarantee memory erasure.' };
+    if (operation === 'settings') return { version: '2.1.0', release_stage: 'Alpha · independent audit pending', preferences: state.preferences, vault_path: '/local/GodsHands/vault.json', schema: '7.0-TLock', network: { state: 'not_checked', checked_at: null, round: null }, relays: ['https://api.drand.sh', 'https://api2.drand.sh'], chain_hash: '52db9ba70e0cc7cb', clipboard: 'Copies are not automatically cleared. Clipboard history and sync may retain them.', memory: 'Python and webviews cannot guarantee memory erasure.' };
     if (operation === 'list_items') { if (state.fault) return fail(state.fault, 'The vault could not be verified', 'Use the original device or a known-good backup.'); return { items: state.items, now, network: state.network }; }
     if (operation === 'set_preferences') { state.preferences = payload.preferences; return state.preferences; }
     if (operation === 'get_item') return state.items.find(item => item.id === payload.item_id);
     if (operation === 'preview_time') return { token: 'time-preview', requested_at: now + 3600, estimated_after: now + 3633, estimated_round: 32101000, expires_in: 60, is_estimate: true };
-    if (operation === 'pick_file') return { token: 'file-picked', filename: 'draft.pdf', size: 1048576 };
+    if (operation === 'pick_file') return { token: 'file-picked', filename: options.pickedName ?? 'draft.pdf', size: 1048576 };
     if (operation === 'create_secret_lock' || operation === 'create_file_lock') {
       if (!state.networkAvailable) return fail('NETWORK_ERROR', 'Quicknet is unavailable', 'Could not obtain enough verified relay responses.');
       state.secretInputPresent = typeof payload.secret === 'string' && payload.secret.length > 0;
@@ -92,7 +93,7 @@ function mockService(options) {
       const id = `job-${state.calls.length}`; const result = perform(operation, payload); state.jobs[id] = { operation, result: result?.ok === false ? result : { ok: true, data: result } }; return { ok: true, job_id: id };
     },
     // holdPreferences models a slow preference write: its job stays pending until a test clears the flag.
-    async poll(id) { const job = state.jobs[id]; if (job.operation === 'set_preferences' && state.holdPreferences) return { ok: true, pending: true }; delete state.jobs[id]; return job.result; },
+    async poll(id) { const job = state.jobs[id]; if (job.operation === state.hold) return { ok: true, pending: true }; if (job.operation === 'set_preferences' && state.holdPreferences) return { ok: true, pending: true }; delete state.jobs[id]; return job.result; },
     async forget_secret() { state.forgotten++; return { ok: true, data: { forgotten: true } }; },
   } };
 }

@@ -1,6 +1,6 @@
 # Release checklist
 
-Record the exact commit, tool versions and CI links. Require all Python 3.10–3.14 jobs on Windows, Linux and macOS, lint/format, typing, deterministic tests, at least 90% coverage with branch measurement, Bandit, dependency audit, CodeQL, history secret scan, distribution checks and installation outside the checkout. Review missed security branches explicitly.
+Record the exact commit, tool versions and CI links. Require all Python 3.10–3.15 jobs on Windows, Linux and macOS, lint/format, typing, deterministic tests, at least 90% coverage with branch measurement, Bandit, dependency audit, CodeQL, history secret scan, the desktop interface build, unit and browser tests, distribution checks and installation outside the checkout. Review missed security branches explicitly.
 
 Verify package archives exclude personal data, models, caches and environments. Run the live Quicknet smoke separately and record outages accurately. Tests failing to create temporary files are blocked validation, not successes.
 

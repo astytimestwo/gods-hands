@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any
 
 from .gui_service import ApplicationService, problem, safe_problem
@@ -30,6 +31,19 @@ OPERATIONS = {
 }
 
 
+# How long a finished result waits to be collected. Webviews slow timers down to
+# about one a minute while minimised; plaintext is dropped sooner regardless.
+RESULT_SECONDS = 300
+SECRET_RESULT_SECONDS = 60
+
+
+@dataclass
+class _Job:
+    future: Future[dict[str, Any]]
+    keep_seconds: float
+    seen_done_at: float | None = None
+
+
 class DesktopBridge:
     """Only submit, poll and forget_secret are exposed to the webview."""
 
@@ -39,7 +53,7 @@ class DesktopBridge:
         self._pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="vault-desktop"
         )
-        self._jobs: dict[str, tuple[Future[dict[str, Any]], float]] = {}
+        self._jobs: dict[str, _Job] = {}
         self._closed = False
         self._trusted = True
         self._stop = threading.Event()
@@ -100,7 +114,12 @@ class DesktopBridge:
                 # Do not retain caller-owned secret dictionaries in the job table.
                 job_id = secrets.token_urlsafe(24)
                 future = self._pool.submit(self._execute, operation, request)
-                self._jobs[job_id] = (future, time.monotonic())
+                self._jobs[job_id] = _Job(
+                    future,
+                    SECRET_RESULT_SECONDS
+                    if operation == "read_secret"
+                    else RESULT_SECONDS,
+                )
                 return {"ok": True, "job_id": job_id}
         except Exception as exc:  # noqa: BLE001 - sanitize native RPC boundary
             return self._error(exc, "submit")
@@ -128,9 +147,17 @@ class DesktopBridge:
         try:
             with self._lock:
                 self._guard()
-                if _extra or not isinstance(job_id, str) or job_id not in self._jobs:
-                    raise ValueError("Unknown operation handle")
-                future, _started = self._jobs[job_id]
+                if _extra or not isinstance(job_id, str):
+                    raise ValueError("Invalid operation handle")
+                if job_id not in self._jobs:
+                    raise problem(
+                        "RESULT_EXPIRED",
+                        "The result was not collected in time",
+                        "The operation ended, but this window missed its result.",
+                        safety="It may have succeeded. Source files were not changed.",
+                        action="Refresh the vault to see what was saved before retrying.",
+                    )
+                future = self._jobs[job_id].future
                 if not future.done():
                     return {"ok": True, "pending": True}
                 # Results are consumed once, including short-lived plaintext reads.
@@ -152,14 +179,22 @@ class DesktopBridge:
     def _reap(self) -> None:
         while not self._stop.wait(1):
             self._service.expire()
-            with self._lock:
-                for job_id, (future, started) in list(self._jobs.items()):
-                    if future.done() and time.monotonic() - started > 60:
-                        del self._jobs[job_id]
+            self._discard_uncollected(time.monotonic())
+
+    def _discard_uncollected(self, now: float) -> None:
+        """Count from completion: a slow operation must not lose its result."""
+        with self._lock:
+            for job_id, job in list(self._jobs.items()):
+                if not job.future.done():
+                    continue
+                if job.seen_done_at is None:
+                    job.seen_done_at = now
+                elif now - job.seen_done_at > job.keep_seconds:
+                    del self._jobs[job_id]
 
     def _busy(self) -> bool:
         with self._lock:
-            return any(not future.done() for future, _ in self._jobs.values())
+            return any(not job.future.done() for job in self._jobs.values())
 
     def _revoke(self) -> None:
         self._trusted = False

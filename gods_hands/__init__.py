@@ -1,3 +1,3 @@
 """God's Hands local timelock vault."""
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

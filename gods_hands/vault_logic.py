@@ -79,6 +79,18 @@ class VaultOfflineError(VaultError):
     """A network-backed operation cannot proceed without a verified beacon."""
 
 
+class VaultBusyError(VaultError):
+    """Another process holds the vault; nothing was read or changed."""
+
+
+class VaultDeadlineError(VaultError):
+    """Sealing took too long to be safe, so nothing was saved."""
+
+
+class VaultOutputError(VaultError):
+    """The recovered file could not be placed there; the vault itself is fine."""
+
+
 class VaultIntegrityError(VaultError):
     """The metadata tag does not verify with any device seed of this computer."""
 
@@ -387,6 +399,16 @@ class Vault:
                 f"{label} contains bytes that are not valid text; rename it first."
             ) from exc
 
+    @staticmethod
+    def _lock_seconds(days: float, unlock_at: float | None) -> float:
+        """Measure an exact time from now, after any slow encryption.
+
+        A time that passed meanwhile still gives a real, one-second lock.
+        """
+        if unlock_at is None:
+            return days * 86_400
+        return max(1.0, unlock_at - time.time())
+
     @classmethod
     def _validate_duration(cls, days: Any) -> float:
         if (
@@ -580,7 +602,7 @@ class Vault:
                 return
             except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise VaultError(
+                    raise VaultBusyError(
                         "Vault is busy; lock acquisition timed out."
                     ) from exc
                 time.sleep(0.05)
@@ -595,7 +617,7 @@ class Vault:
                 f"Cannot verify the sealing deadline: {exc}"
             ) from exc
         if target_round <= latest["round"] + 2:
-            raise VaultError(
+            raise VaultDeadlineError(
                 "Sealing deadline is too close or has passed; retry the lock."
             )
 
@@ -712,7 +734,7 @@ class Vault:
                 stream.flush()
                 os.fsync(stream.fileno())
             if sealing_deadline is not None and time.monotonic() >= sealing_deadline:
-                raise VaultError(
+                raise VaultDeadlineError(
                     "Sealing deadline elapsed before commit; retry the lock."
                 )
             self._replace_file(temp_path, self.file_path)
@@ -913,7 +935,7 @@ class Vault:
         if destination.exists() or destination.is_symlink():
             raise VaultError(f"Destination already exists: {destination}")
         if not destination.parent.is_dir():
-            raise VaultError(
+            raise VaultOutputError(
                 f"Destination directory does not exist: {destination.parent}"
             )
 
@@ -981,7 +1003,7 @@ class Vault:
                     or getattr(exc, "winerror", None) in _LINK_FALLBACK_WINERRORS
                 )
                 if not is_unsupported:
-                    raise VaultError(
+                    raise VaultOutputError(
                         f"Could not atomically create the output without overwriting it: {exc}"
                     ) from exc
                 self._copy_exclusively(temp_path, destination)
@@ -1002,7 +1024,7 @@ class Vault:
         except FileExistsError as exc:
             raise VaultError(f"Destination already exists: {destination}") from exc
         except OSError as exc:
-            raise VaultError(f"Could not create the output: {exc}") from exc
+            raise VaultOutputError(f"Could not create the output: {exc}") from exc
         try:
             with output, open(source, "rb") as stream:
                 while chunk := stream.read(self.CHUNK_SIZE):
@@ -1012,7 +1034,7 @@ class Vault:
         except BaseException as exc:
             destination.unlink(missing_ok=True)
             if isinstance(exc, OSError):
-                raise VaultError(f"Could not write the output: {exc}") from exc
+                raise VaultOutputError(f"Could not write the output: {exc}") from exc
             raise
 
     # -- record key resolution ---------------------------------------------
@@ -1264,8 +1286,14 @@ class Vault:
         days: float,
         type: str = "text",
         filename: str | None = None,
+        *,
+        unlock_at: float | None = None,
     ) -> dict[str, Any]:
-        """Create a text/embedded record and return non-secret lock metadata."""
+        """Create a text/embedded record and return non-secret lock metadata.
+
+        ``unlock_at`` is an exact wall-clock time that replaces ``days`` once
+        encryption is done; ``days`` is still validated.
+        """
         name = self._normalize_name(name)
         days = self._validate_duration(days)
         if not isinstance(secret, str):
@@ -1285,7 +1313,9 @@ class Vault:
             Fernet(base64.urlsafe_b64encode(dek)).encrypt(secret_bytes).decode()
         )
         try:
-            criteria = DrandClient.get_lock_criteria(days * 86_400)
+            criteria = DrandClient.get_lock_criteria(
+                self._lock_seconds(days, unlock_at)
+            )
         except DrandError as exc:
             raise VaultOfflineError(
                 f"A live verified quicknet anchor is required to create this lock: {exc}"
@@ -1326,6 +1356,7 @@ class Vault:
         days: float,
         *,
         wipe_source: bool = False,
+        unlock_at: float | None = None,
     ) -> dict[str, Any]:
         """Encrypt a file in bounded memory, then atomically add its metadata.
 
@@ -1362,7 +1393,9 @@ class Vault:
 
         try:
             try:
-                criteria = DrandClient.get_lock_criteria(days * 86_400)
+                criteria = DrandClient.get_lock_criteria(
+                    self._lock_seconds(days, unlock_at)
+                )
             except DrandError as exc:
                 raise VaultOfflineError(
                     f"A live verified quicknet anchor is required to create this lock: {exc}"

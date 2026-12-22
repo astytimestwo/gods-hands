@@ -52,11 +52,12 @@
         return amount >= 1000 && Number.isFinite(new Date(Date.now() + amount).getTime()) ? amount : null;
     }
     GH.durationMilliseconds = durationMilliseconds;
-    function dateTime(timestamp, exact = false) {
+    function dateTime(timestamp, exact = false, now = Date.now() / 1000) {
+        const year = exact || new Date(timestamp * 1000).getFullYear() !== new Date(now * 1000).getFullYear();
         return new Intl.DateTimeFormat(undefined, {
             month: 'short',
             day: 'numeric',
-            year: exact ? 'numeric' : undefined,
+            year: year ? 'numeric' : undefined,
             hour: 'numeric',
             minute: '2-digit',
             timeZoneName: exact ? 'short' : undefined
@@ -92,6 +93,22 @@
         return `${days} ${days === 1 ? 'day' : 'days'} remaining`;
     }
     GH.remainingTime = remainingTime;
+    GH.MAX_NAME = 128;
+    function fitName(filename) {
+        const characters = Array.from(filename);
+        if (characters.length <= GH.MAX_NAME) return filename;
+        const extension = Array.from(filename.match(/\.[^.\s]{1,15}$/)?.[0] ?? '');
+        return [
+            ...characters.slice(0, GH.MAX_NAME - 1 - extension.length),
+            '…',
+            ...extension
+        ].join('');
+    }
+    GH.fitName = fitName;
+    function visibleText(text) {
+        return text.replace(/[\u200B\u2060\u2066-\u2069\u202A-\u202E\uFEFF]/g, '\uFFFD');
+    }
+    GH.visibleText = visibleText;
     function sizeText(bytes) {
         if (bytes === null) return 'Size not recorded';
         if (bytes < 1024) return `${bytes} B`;
@@ -201,7 +218,7 @@
     function el(tag, className = '', text) {
         const node = document.createElement(tag);
         node.className = className;
-        if (text !== undefined) node.textContent = text;
+        if (text !== undefined) node.textContent = visibleText(text);
         return node;
     }
     GH.el = el;
@@ -487,6 +504,8 @@
         previousItemId = document.querySelector('tr.selected')?.dataset.itemId;
         cleanup = [];
         allowClose = true;
+        hasInput = ()=>false;
+        warned = false;
         constructor(title, description, wide = false){
             GH.currentModal?.close();
             GH.currentModal = this;
@@ -509,7 +528,7 @@
             document.addEventListener('keydown', this.onKeydown);
             this.onClose(()=>document.removeEventListener('keydown', this.onKeydown));
             this.root.addEventListener('pointerdown', (event)=>{
-                if (event.target === this.root) this.close();
+                if (event.target === this.root) this.dismiss();
             });
             window.setTimeout(()=>this.focusable()[1]?.focus(), 0);
         }
@@ -517,7 +536,7 @@
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
-                this.close();
+                this.dismiss();
             }
             if (event.key === 'Tab') {
                 const nodes = this.focusable();
@@ -542,6 +561,17 @@
         }
         onClose(callback) {
             this.cleanup.push(callback);
+        }
+        guard(hasInput) {
+            this.hasInput = hasInput;
+        }
+        dismiss() {
+            if (this.allowClose && !this.warned && this.hasInput()) {
+                this.warned = true;
+                toast('Do that again to discard what you entered.');
+                return;
+            }
+            this.close();
         }
         busy(value) {
             this.allowClose = !value;
@@ -585,7 +615,7 @@
             region.setAttribute('role', 'status');
             document.body.append(region);
         }
-        region.textContent = message;
+        region.textContent = visibleText(message);
         region.hidden = false;
         window.clearTimeout(toastTimer);
         toastTimer = window.setTimeout(()=>{
@@ -615,6 +645,8 @@
         durationWrap;
         choice = '1 hour';
         constructor(){
+            this.presets.setAttribute('role', 'group');
+            this.presets.setAttribute('aria-label', 'Available after');
             this.duration.value = '1h';
             this.exact.step = '60';
             this.exact.min = this.localValue(new Date(Date.now() + 60000));
@@ -722,7 +754,7 @@
         }
     }
     GH.TimePicker = TimePicker;
-    function openNewLock(onChanged, initial = 'secret', dropped) {
+    function openNewLock(taken, onChanged, initial = 'secret', dropped) {
         const modal = new Modal('New lock');
         let kind = initial;
         let selectedFile = dropped ?? null;
@@ -732,9 +764,10 @@
         const review = el('div', 'lock-review');
         review.hidden = true;
         const typeButtons = el('div', 'type-choices');
+        typeButtons.setAttribute('role', 'group');
         typeButtons.setAttribute('aria-label', 'Content type');
         const name = input('Give it a name');
-        name.maxLength = 128;
+        name.maxLength = GH.MAX_NAME;
         const secret = el('textarea', 'input secret-text');
         secret.rows = 3;
         secret.autocomplete = 'off';
@@ -783,6 +816,7 @@
         const drawFile = ()=>{
             fileField.replaceChildren();
             const zone = el('div', 'drop-zone');
+            zone.setAttribute('role', 'group');
             zone.setAttribute('aria-label', 'Drop a local file here');
             const tile = el('span', 'type-icon');
             tile.append(icon(selectedFile ? 'file' : 'upload'));
@@ -794,7 +828,7 @@
                 void call('pick_file').then((value)=>{
                     if (value && modal.root.isConnected) {
                         selectedFile = value;
-                        if (!name.value) name.value = value.filename;
+                        if (!name.value) name.value = fitName(value.filename);
                         drawFile();
                     }
                 }).catch((error)=>errors.replaceChildren(problemPanel(failure(error)))).finally(()=>{
@@ -813,7 +847,7 @@
             if (detail.file) {
                 selectedFile = detail.file;
                 switchKind('file');
-                if (!name.value) name.value = detail.file.filename;
+                if (!name.value) name.value = fitName(detail.file.filename);
                 drawFile();
             } else if (detail.error) toast(detail.error);
         };
@@ -845,6 +879,10 @@
                 if (!name.value.trim()) {
                     name.focus();
                     throw new ServiceFailure(localProblem('NAME_REQUIRED', 'Give this lock a name', 'Use a short name you will recognize later.'));
+                }
+                if (taken.includes(name.value.trim())) {
+                    name.focus();
+                    throw new ServiceFailure(localProblem('NAME_TAKEN', 'That name is already used', 'Each item in the vault needs its own name.'));
                 }
                 if (kind === 'secret' && !secret.value) {
                     secret.focus();
@@ -913,7 +951,7 @@
                 setBusy(false);
                 modal.close();
                 toast(`Sealed. Available after ${dateTime(result.unlock_timestamp, true)}.`);
-                onChanged();
+                onChanged(result.name);
             } catch (error) {
                 setBusy(false);
                 back();
@@ -924,12 +962,19 @@
                 onChanged();
             }
         };
+        form.addEventListener('keydown', (event)=>{
+            if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement) {
+                event.preventDefault();
+                void reviewLock();
+            }
+        });
+        modal.guard(()=>Boolean(name.value.trim() || secret.value || selectedFile));
         form.append(typeButtons, field('Name', name), secretField, fileField, picker.element);
         modal.body.append(errors, form, review, progress);
         drawFile();
         switchKind(initial);
         drawFormFooter();
-        if (dropped && !name.value) name.value = dropped.filename;
+        if (dropped && !name.value) name.value = fitName(dropped.filename);
         window.setTimeout(()=>name.focus(), 0);
     }
     GH.openNewLock = openNewLock;
@@ -975,6 +1020,7 @@
         text.setAttribute('data-private', 'true');
         text.hidden = true;
         const masked = el('div', 'reveal-mask', '••••••••••••');
+        masked.setAttribute('role', 'img');
         masked.setAttribute('aria-label', 'Secret hidden');
         const hint = el('p', 'muted', 'Verifying and revealing locally…');
         hint.setAttribute('role', 'status');
@@ -1292,9 +1338,7 @@
         networkButton = button('Quicknet · not checked', ()=>this.settings(), 'network-button');
         networkDot = el('span', 'status-dot');
         localDot = el('span', 'status-dot dot-local');
-        newButton = button('New lock', ()=>openNewLock(()=>{
-                void this.refresh();
-            }), 'primary', 'plus');
+        newButton = button('New lock', ()=>this.create(), 'primary', 'plus');
         filterGroup = el('div', 'filter-group');
         refreshButton = iconButton('Refresh vault', 'refresh', ()=>{
             void this.refresh();
@@ -1333,6 +1377,7 @@
             const tools = el('div', 'toolbar-tools');
             tools.append(this.filterGroup, this.refreshButton);
             toolbar.append(title, tools);
+            this.tableRegion.setAttribute('role', 'region');
             this.tableRegion.setAttribute('aria-label', 'Vault contents');
             this.main.append(toolbar, this.tableRegion);
             const workspace = el('div', 'workspace');
@@ -1369,9 +1414,7 @@
             window.addEventListener('gh-file-selected', (event)=>{
                 if (GH.currentModal) return;
                 const detail = event.detail;
-                if (detail.file) openNewLock(()=>{
-                    void this.refresh();
-                }, 'file', detail.file);
+                if (detail.file) this.create('file', detail.file);
                 else if (detail.error) toast(detail.error);
             });
             window.addEventListener('gh-operation-running', ()=>toast('An operation is still running. Wait for it to finish before closing.'));
@@ -1428,6 +1471,23 @@
                 this.renderInspector();
             }
         }
+        create(kind = 'secret', dropped) {
+            openNewLock(this.items.map((item)=>item.name), (sealed)=>{
+                void this.refresh().then(()=>{
+                    if (sealed !== undefined) this.showNew(sealed);
+                });
+            }, kind, dropped);
+        }
+        showNew(name) {
+            if (this.fault || this.view().some((item)=>item.name === name)) return;
+            this.search.value = '';
+            this.query = '';
+            if (!this.view().some((item)=>item.name === name)) {
+                this.preferences.filter = 'all';
+                this.savePreferences();
+            }
+            this.renderList();
+        }
         current() {
             return this.items.find((item)=>item.id === this.selected);
         }
@@ -1479,9 +1539,7 @@
                     this.emptyDial.element.classList.add('empty-dial');
                     this.emptyDial.set(Date.now() / 1000);
                     const actions = el('div', 'empty-actions');
-                    actions.append(button('Create your first lock', ()=>openNewLock(()=>{
-                            void this.refresh();
-                        }), 'primary', 'plus'), keys('Mod', 'N'));
+                    actions.append(button('Create your first lock', ()=>this.create(), 'primary', 'plus'), keys('Mod', 'N'));
                     const steps = el('ol', 'empty-steps');
                     steps.setAttribute('aria-label', 'How a lock works');
                     for (const [index, title, text] of [
@@ -1511,6 +1569,7 @@
                 return;
             }
             const table = el('table', 'vault-table');
+            table.setAttribute('role', 'grid');
             const caption = el('caption', 'sr-only', 'Time-locked items. Use up and down arrows to select a row; Enter opens details or reveals a ready item.');
             table.append(caption);
             const head = el('thead');
@@ -1744,8 +1803,8 @@
             } catch (error) {
                 const value = failure(error);
                 await this.refresh();
-                const panel = problemPanel(value);
-                this.inspector.querySelector('.inspector-action')?.append(panel);
+                if (this.selected === item.id && this.inspectorOpen) this.inspector.querySelector('.inspector-action')?.append(problemPanel(value));
+                else toast(`${item.name}: ${value.title}.`);
             }
         }
         updateTimeLabels() {
@@ -1771,7 +1830,7 @@
                 const currentBadge = this.inspector.querySelector('.inspector-identity .status-badge');
                 if (currentBadge && !currentBadge.classList.contains(`state-${state.toLowerCase()}`)) currentBadge.replaceWith(badge(state));
                 const note = this.inspector.querySelector('.availability-note');
-                if (note) {
+                if (note && !canReveal(item)) {
                     const due = item.unlock_at <= Date.now() / 1000;
                     note.textContent = due ? DUE_NOTE : LOCKED_NOTE;
                     const label = this.inspector.querySelector('.inspector-action button span');
@@ -1820,7 +1879,7 @@
                 }
             });
             else if (item.state !== 'UNSUPPORTED') options.push({
-                label: 'Check release',
+                label: item.unlock_at <= Date.now() / 1000 ? 'Check again' : 'Check availability',
                 action: ()=>{
                     void this.check(item);
                 }
@@ -1900,23 +1959,17 @@
                         'Mod',
                         'N'
                     ],
-                    action: ()=>openNewLock(()=>{
-                            void this.refresh();
-                        })
+                    action: ()=>this.create()
                 },
                 {
                     label: 'Lock a secret',
                     shortcut: [],
-                    action: ()=>openNewLock(()=>{
-                            void this.refresh();
-                        }, 'secret')
+                    action: ()=>this.create('secret')
                 },
                 {
                     label: 'Lock a file',
                     shortcut: [],
-                    action: ()=>openNewLock(()=>{
-                            void this.refresh();
-                        }, 'file')
+                    action: ()=>this.create('file')
                 },
                 {
                     label: 'Search vault',
@@ -2048,9 +2101,7 @@
             const modifier = event.ctrlKey || event.metaKey;
             if (modifier && event.key.toLowerCase() === 'n') {
                 event.preventDefault();
-                if (!GH.operationCount) openNewLock(()=>{
-                    void this.refresh();
-                });
+                if (!GH.operationCount) this.create();
             } else if (modifier && event.key.toLowerCase() === 'k') {
                 event.preventDefault();
                 this.palette();

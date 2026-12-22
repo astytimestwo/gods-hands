@@ -1,6 +1,6 @@
 {
   "name": "gods-hands-desktop-ui",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
     "test:browser": "node --test tests/ui.test.mjs"
   },
   "devDependencies": {
-    "playwright": "1.62.1",
-    "typescript": "5.9.3"
+    "playwright": "1.66.1",
+    "typescript": "7.1.2"
   }
 }

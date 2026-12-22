@@ -6,6 +6,7 @@ namespace GH {
     private explanation = el('p', 'time-resolved'); private presets = el('div', 'time-presets');
     private exactWrap: HTMLElement; private durationWrap: HTMLElement; private choice = '1 hour';
     constructor() {
+      this.presets.setAttribute('role', 'group'); this.presets.setAttribute('aria-label', 'Available after');
       this.duration.value = '1h'; this.exact.step = '60'; this.exact.min = this.localValue(new Date(Date.now() + 60000));
       this.durationWrap = field('Duration', this.duration, 'm minutes · h hours · d days · w weeks');
       this.exactWrap = field('Exact date and time', this.exact, `Your timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`); this.exactWrap.hidden = true;

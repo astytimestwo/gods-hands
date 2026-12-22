@@ -107,3 +107,21 @@ test('production frontend source excludes persistence, network and unsafe DOM si
     assert.doesNotMatch(code, /console\.(log|error|warn|debug)|document\.cookie|new Function\(/);
   }
 });
+
+test('a date in another year always shows its year', () => {
+  const now = Date.UTC(2026, 5, 15) / 1000;
+  assert.match(GH.dateTime(Date.UTC(2029, 5, 15) / 1000, false, now), /2029/);
+  assert.doesNotMatch(GH.dateTime(now + 86400, false, now), /2026/);
+});
+
+test('long filenames are shortened to a valid name with their extension', () => {
+  assert.equal(GH.fitName('report.pdf'), 'report.pdf');
+  for (const name of [`${'a'.repeat(300)}.tar`, '😀'.repeat(200), `.${'x'.repeat(200)}`]) assert.equal(Array.from(GH.fitName(name)).length, 128);
+  assert.ok(GH.fitName(`${'a'.repeat(300)}.tar`).endsWith('….tar'));
+});
+
+test('text that reorders or hides characters is made visible', () => {
+  assert.equal(GH.visibleText('safe\u202Efdp.exe'), 'safe\uFFFDfdp.exe');
+  assert.equal(GH.visibleText('\u200B'), '\uFFFD');
+  for (const name of ['नमस्ते', 'שלום', '👩‍🔬 notes']) assert.equal(GH.visibleText(name), name);
+});

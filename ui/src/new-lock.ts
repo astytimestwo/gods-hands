@@ -1,10 +1,11 @@
 namespace GH {
-  export function openNewLock(onChanged: () => void, initial: 'secret' | 'file' = 'secret', dropped?: SelectedFile): void {
+  // onChanged receives the new item's name once it is sealed, or nothing after a failure.
+  export function openNewLock(taken: string[], onChanged: (sealed?: string) => void, initial: 'secret' | 'file' = 'secret', dropped?: SelectedFile): void {
     const modal = new Modal('New lock');
     let kind = initial; let selectedFile = dropped ?? null; let preview: TimePreview | null = null; let previewExpires = 0;
     const form = el('div', 'creation-form'); const review = el('div', 'lock-review'); review.hidden = true;
-    const typeButtons = el('div', 'type-choices'); typeButtons.setAttribute('aria-label', 'Content type');
-    const name = input('Give it a name'); name.maxLength = 128;
+    const typeButtons = el('div', 'type-choices'); typeButtons.setAttribute('role', 'group'); typeButtons.setAttribute('aria-label', 'Content type');
+    const name = input('Give it a name'); name.maxLength = MAX_NAME;
     const secret = el('textarea', 'input secret-text'); secret.rows = 3; secret.autocomplete = 'off'; secret.spellcheck = false;
     secret.setAttribute('autocapitalize', 'off'); secret.setAttribute('data-private', 'true'); secret.setAttribute('aria-label', 'Secret, hidden by default');
     const secretWrap = el('div', 'secret-input masked'); let shown = false;
@@ -26,20 +27,20 @@ namespace GH {
     }
     const drawFile = () => {
       fileField.replaceChildren();
-      const zone = el('div', 'drop-zone'); zone.setAttribute('aria-label', 'Drop a local file here');
+      const zone = el('div', 'drop-zone'); zone.setAttribute('role', 'group'); zone.setAttribute('aria-label', 'Drop a local file here');
       const tile = el('span', 'type-icon'); tile.append(icon(selectedFile ? 'file' : 'upload')); zone.append(tile);
       const description = el('div', 'drop-description');
       description.append(el('strong', '', selectedFile?.filename ?? 'Drop a file here'), el('span', 'muted', selectedFile ? sizeText(selectedFile.size) : 'or choose one from your computer'));
       const choose = button(selectedFile ? 'Change' : 'Choose file', () => {
         choose.disabled = true;
-        void call<SelectedFile | null>('pick_file').then(value => { if (value && modal.root.isConnected) { selectedFile = value; if (!name.value) name.value = value.filename; drawFile(); } }).catch(error => errors.replaceChildren(problemPanel(failure(error)))).finally(() => { choose.disabled = false; });
+        void call<SelectedFile | null>('pick_file').then(value => { if (value && modal.root.isConnected) { selectedFile = value; if (!name.value) name.value = fitName(value.filename); drawFile(); } }).catch(error => errors.replaceChildren(problemPanel(failure(error)))).finally(() => { choose.disabled = false; });
       });
       zone.append(description, choose); fileField.append(zone, el('p', 'source-note', 'The source file remains untouched. Locking does not delete the original.'));
     };
     const onDrop = (event: Event) => {
       const detail = (event as CustomEvent<{ file?: SelectedFile; error?: string }>).detail;
       if (detail.file && !review.hidden) { toast('Go back to change the selected file.'); return; }
-      if (detail.file) { selectedFile = detail.file; switchKind('file'); if (!name.value) name.value = detail.file.filename; drawFile(); }
+      if (detail.file) { selectedFile = detail.file; switchKind('file'); if (!name.value) name.value = fitName(detail.file.filename); drawFile(); }
       else if (detail.error) toast(detail.error);
     };
     window.addEventListener('gh-file-selected', onDrop); modal.onClose(() => { secret.value = ''; window.removeEventListener('gh-file-selected', onDrop); });
@@ -55,6 +56,7 @@ namespace GH {
       errors.replaceChildren();
       try {
         if (!name.value.trim()) { name.focus(); throw new ServiceFailure(localProblem('NAME_REQUIRED', 'Give this lock a name', 'Use a short name you will recognize later.')); }
+        if (taken.includes(name.value.trim())) { name.focus(); throw new ServiceFailure(localProblem('NAME_TAKEN', 'That name is already used', 'Each item in the vault needs its own name.')); }
         if (kind === 'secret' && !secret.value) { secret.focus(); throw new ServiceFailure(localProblem('EMPTY_SECRET', 'Enter a secret', 'The secret cannot be empty.')); }
         if (kind === 'file' && !selectedFile) throw new ServiceFailure(localProblem('FILE_REQUIRED', 'Choose a file', 'Use the native picker or drop a local file here.'));
         const request = picker.request(); if (!request) return;
@@ -86,16 +88,18 @@ namespace GH {
           const request = { name: name.value, secret: secret.value, time_token: preview.token }; secret.value = '';
           result = await call('create_secret_lock', request);
         } else result = await call('create_file_lock', { name: name.value, file_token: selectedFile!.token, time_token: preview.token });
-        setBusy(false); modal.close(); toast(`Sealed. Available after ${dateTime(result.unlock_timestamp, true)}.`); onChanged();
+        setBusy(false); modal.close(); toast(`Sealed. Available after ${dateTime(result.unlock_timestamp, true)}.`); onChanged(result.name);
       } catch (error) {
         setBusy(false); back(); selectedFile = null; drawFile(); errors.replaceChildren(problemPanel(failure(error)));
         if (kind === 'secret') errors.append(el('p', 'muted', 'The entered secret was cleared after submission. Refresh the vault before retrying.'));
         onChanged();
       }
     };
+    form.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement) { event.preventDefault(); void reviewLock(); } });
+    modal.guard(() => Boolean(name.value.trim() || secret.value || selectedFile));
     form.append(typeButtons, field('Name', name), secretField, fileField, picker.element);
     modal.body.append(errors, form, review, progress); drawFile(); switchKind(initial); drawFormFooter();
-    if (dropped && !name.value) name.value = dropped.filename;
+    if (dropped && !name.value) name.value = fitName(dropped.filename);
     window.setTimeout(() => name.focus(), 0);
   }
 }

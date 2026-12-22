@@ -1,6 +1,6 @@
 # Security policy
 
-Version 2.0.0 is an unaudited alpha. The maintained line is the latest 2.x release.
+Version 2.1.0 is an unaudited alpha. The maintained line is the latest 2.x release.
 
 Use [private vulnerability reporting](https://github.com/astytimestwo/gods-hands/security/advisories/new). Include the affected commit/version, a synthetic reproduction, impact and suggested remediation. Never attach real secrets, personal files or vault backups, or post exploit details in public issues.
 

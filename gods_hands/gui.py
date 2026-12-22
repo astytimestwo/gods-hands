@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import secrets
 import sys
+import threading
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,21 @@ class _Dialogs:
             self._webview.FileDialog.SAVE, save_filename=Path(filename).name
         )
         return str(selected[0]) if selected else None
+
+
+def _missing_backend_help() -> str:
+    """pywebview found no native toolkit; say how to add one."""
+    if sys.platform != "linux":
+        return (
+            "Desktop could not start: its system web view is missing. "
+            'Run: python -m pip install --force-reinstall ".[gui]"'
+        )
+    return (
+        "Desktop could not start: this Python environment has no GTK or Qt web view.\n"
+        'Either install Qt into it:  python -m pip install ".[gui-qt]"\n'
+        "or use the system GTK: install python3-gi and gir1.2-webkit2-4.1, then\n"
+        "recreate the environment with:  python3 -m venv --system-site-packages .venv"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -140,11 +157,18 @@ def main(argv: list[str] | None = None) -> int:
                 dropped, prevent_default=True
             )
 
-        def closing() -> bool:
-            if bridge._busy():
+        def warn_running() -> None:
+            # Only a notice: if it cannot be shown, the window still stays open.
+            with contextlib.suppress(Exception):
                 window.run_js(
                     "window.dispatchEvent(new CustomEvent('gh-operation-running'));"
                 )
+
+        def closing() -> bool:
+            if bridge._busy():
+                # This runs on the native UI thread, which run_js waits for:
+                # calling it here would freeze the window for good.
+                threading.Thread(target=warn_running, daemon=True).start()
                 return False
             bridge._close()
             return True
@@ -161,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     except Exception as exc:  # noqa: BLE001 - never expose a secret-bearing traceback
+        # Raised before any window exists; its fixed text names the toolkits only.
+        if type(exc).__name__ == "WebViewException" and "You must have" in str(exc):
+            print(_missing_backend_help(), file=sys.stderr)
+            return 1
         failure = safe_problem(exc, "desktop_start")
         print(
             f"Desktop could not start. {failure.title}. Diagnostic: {failure.code}",

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gods-hands-vault"
-version = "2.0.0"
+version = "2.1.0"
 description = "Local CLI and optional desktop vault for drand-backed time-locked secrets and files"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,25 +19,28 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Security :: Cryptography",
 ]
 dependencies = [
-  "cryptography==50.0.0",
+  "cryptography==51.0.1",
   "requests==2.34.2",
   "py-ecc==8.0.0",
 ]
 
 [project.optional-dependencies]
 gui = ["pywebview==6.2.1"]
+# Linux only: brings its own Qt web view when the system GTK one is not visible.
+gui-qt = ["pywebview[qt]==6.2.1"]
 dev = [
   "build>=1.2,<2",
-  "pytest>=8,<9",
+  "pytest>=8,<10",
   "ruff>=0.9,<1",
   "pytest-cov>=6,<8",
   "hypothesis>=6,<7",
-  "mypy>=1.15,<2",
+  "mypy>=1.15,<3",
   "types-requests>=2,<3",
-  "twine>=6,<7",
+  "twine>=6,<8",
 ]
 security = [
   "bandit>=1.8,<2",

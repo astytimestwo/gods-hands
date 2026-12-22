@@ -9,14 +9,22 @@ from datetime import datetime, timezone
 import pytest
 
 from gods_hands.drand_client import DrandClient, DrandOfflineError
-from gods_hands.gui_bridge import DesktopBridge
+from gods_hands.gui_bridge import (
+    RESULT_SECONDS,
+    SECRET_RESULT_SECONDS,
+    DesktopBridge,
+    _Job,
+)
 from gods_hands.gui_models import ApplicationError, ItemState, derive_state
 from gods_hands.gui_service import ApplicationService, ExpiringValues, safe_problem
 from gods_hands.vault_logic import (
     Vault,
+    VaultBusyError,
+    VaultDeadlineError,
     VaultError,
     VaultLockedError,
     VaultOfflineError,
+    VaultOutputError,
 )
 from tests.test_tlock import QUICKNET_SIGNATURE
 
@@ -392,13 +400,14 @@ def test_capability_types_cannot_be_substituted(service, tmp_path):
 
 def test_capability_store_is_bounded_and_consumed_once():
     values = ExpiringValues()
-    tokens = [values.put(index, 60) for index in range(32)]
+    tokens = [values.put(index, 60) for index in range(ExpiringValues.LIMIT + 8)]
+    assert len(values._values) == ExpiringValues.LIMIT
     with pytest.raises(ApplicationError) as exc:
-        values.put("overflow", 60)
-    assert exc.value.problem.code == "BUSY"
-    assert values.get(tokens[0], consume=True) == 0
+        values.get(tokens[0])  # the oldest selections make room for new ones
+    assert exc.value.problem.code == "EXPIRED"
+    assert values.get(tokens[-1], consume=True) == ExpiringValues.LIMIT + 7
     with pytest.raises(ApplicationError):
-        values.get(tokens[0])
+        values.get(tokens[-1])
     values.clear()
     assert not values._values
 
@@ -412,6 +421,9 @@ def test_capability_store_is_bounded_and_consumed_once():
         (VaultError("Destination already exists private"), "DESTINATION_EXISTS"),
         (VaultError("cleanup failed private"), "CLEANUP_FAILED"),
         (VaultError("missing payload private"), "CORRUPTED"),
+        (VaultBusyError("private"), "VAULT_BUSY"),
+        (VaultDeadlineError("private"), "SEALING_TIMEOUT"),
+        (VaultOutputError("private"), "DESTINATION_UNAVAILABLE"),
         (FileExistsError("private"), "DESTINATION_EXISTS"),
         (FileNotFoundError("private"), "NOT_FOUND"),
     ],
@@ -467,7 +479,7 @@ def test_async_bridge_stays_responsive_and_discards_results_after_revocation(
         assert not service._secrets._values
         bridge._revoke()
         finish.set()
-        future = bridge._jobs[result["job_id"]][0]
+        future = bridge._jobs[result["job_id"]].future
         assert future.result(timeout=5)["error"]["code"] == "BRIDGE_UNAVAILABLE"
         assert not bridge.forget_secret(token)["ok"]
     finally:
@@ -508,7 +520,7 @@ def test_reaper_expires_abandoned_capabilities_and_completed_results(service):
     try:
         future = Future()
         future.set_result({"ok": True, "data": {"secret": "synthetic"}})
-        bridge._jobs["abandoned"] = (future, time.monotonic() - 61)
+        bridge._jobs["abandoned"] = _Job(future, 60, time.monotonic() - 61)
         service._secrets.put("synthetic", -1)
         deadline = time.monotonic() + 5
         while "abandoned" in bridge._jobs and time.monotonic() < deadline:
@@ -591,3 +603,101 @@ def test_item_integrity_failure_is_redacted_and_cleared_for_replacement(
     secret_item(service)
     assert service.list_items()["items"][0]["state"] == "TIME_REACHED"
     assert not service._item_failures
+
+
+def test_slow_operation_keeps_its_result_until_it_is_collected(service):
+    """Age counts from completion, so a long lock is never reported as a failure."""
+    bridge = DesktopBridge(service)
+    bridge._stop.set()
+    bridge._reaper.join(5)
+    try:
+        future = Future()
+        bridge._jobs["slow"] = _Job(future, RESULT_SECONDS)
+        bridge._discard_uncollected(1000.0)
+        bridge._discard_uncollected(5000.0)  # still running after more than an hour
+        future.set_result({"ok": True, "data": {"name": "saved"}})
+        bridge._discard_uncollected(5001.0)
+        bridge._discard_uncollected(5001.0 + RESULT_SECONDS)
+        assert bridge.poll("slow") == {"ok": True, "data": {"name": "saved"}}
+        error = bridge.poll("slow")["error"]
+        assert error["code"] == "RESULT_EXPIRED"
+        assert "No data was changed" not in error["safety"]
+    finally:
+        bridge._close()
+
+
+def test_plaintext_results_are_kept_for_less_time(service):
+    bridge = DesktopBridge(service)
+    try:
+        token = service._secrets.put("synthetic", 60)
+        job = bridge.submit("read_secret", {"token": token})["job_id"]
+        assert bridge._jobs[job].keep_seconds == SECRET_RESULT_SECONDS
+        assert SECRET_RESULT_SECONDS < RESULT_SECONDS
+    finally:
+        bridge._close()
+
+
+def test_missing_recovery_folder_does_not_mark_the_item_damaged(service, tmp_path):
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"synthetic file payload")
+    selected = service.register_file(str(source))
+    service.create_file_lock(
+        "file", selected["token"], service.preview_time("duration", "1h")["token"]
+    )
+    item = service.list_items()["items"][0]
+    service._dialogs.destination = str(tmp_path / "missing" / "out.bin")
+    with pytest.raises(VaultOutputError) as exc:
+        service.recover_file(item["id"])
+    assert safe_problem(exc.value, "recover_file").code == "DESTINATION_UNAVAILABLE"
+    assert service.get_item(item["id"])["state"] != "CORRUPTED"
+    assert not service._item_failures
+
+
+def test_busy_vault_is_reported_as_busy(service, monkeypatch):
+    preview = service.preview_time("duration", "10m")
+    monkeypatch.setattr(Vault, "LOCK_TIMEOUT_SECONDS", 0.1)
+    other = Vault(str(service._vault.file_path))
+    with other._exclusive_lock(), pytest.raises(VaultBusyError):
+        service.create_secret_lock("note", "synthetic", preview["token"])
+
+
+def test_passed_sealing_deadline_is_not_reported_as_damage(service, monkeypatch):
+    monkeypatch.setattr(DrandClient, "get_latest_round", lambda: {"round": 999})
+    preview = service.preview_time("duration", "10m")
+    with pytest.raises(VaultDeadlineError):
+        service.create_secret_lock("note", "synthetic", preview["token"])
+    assert not service.list_items()["items"]
+
+
+def test_exact_time_is_measured_after_slow_encryption(service, tmp_path, monkeypatch):
+    now = [1_800_000_000.0]
+    asked = []
+    monkeypatch.setattr("gods_hands.vault_logic.time.time", lambda: now[0])
+    service._clock = lambda: now[0]
+    criteria = DrandClient.get_lock_criteria
+
+    def record(seconds):
+        asked.append(seconds)
+        return criteria(seconds)
+
+    monkeypatch.setattr(DrandClient, "get_lock_criteria", record)
+    encrypt = service._vault._stream_encrypt_file
+
+    def slow(*args):
+        now[0] += 100
+        return encrypt(*args)
+
+    monkeypatch.setattr(service._vault, "_stream_encrypt_file", slow)
+    source = tmp_path / "large.bin"
+    source.write_bytes(b"synthetic")
+    when = datetime.fromtimestamp(now[0] + 3600, timezone.utc).isoformat()
+    for name, kind, value in [("exact", "exact", when), ("for", "duration", "1h")]:
+        selected = service.register_file(str(source))
+        token = service.preview_time(kind, value)["token"]
+        service.create_file_lock(name, selected["token"], token)
+    assert asked == [3500, 3600]
+
+
+def test_exact_time_that_passes_during_encryption_still_locks():
+    assert Vault._lock_seconds(1.0, 5.0) == 1.0
+    assert Vault._lock_seconds(1.0, None) == 86_400

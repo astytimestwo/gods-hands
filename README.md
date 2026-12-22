@@ -3,8 +3,8 @@
 **Lock text and files until a future time.** God's Hands encrypts your data so it can only be opened after a date you choose. The key comes from the public [drand Quicknet](https://drand.love) randomness beacon, which publishes a signature every few seconds; your lock opens with the signature for its round. Nothing is uploaded. Everything stays on your computer.
 
 [![Release checks](https://github.com/astytimestwo/gods-hands/actions/workflows/tests.yml/badge.svg)](https://github.com/astytimestwo/gods-hands/actions/workflows/tests.yml)
-![Version 2.0.0 alpha](https://img.shields.io/badge/version-2.0.0--alpha-orange)
-![Python 3.10–3.14](https://img.shields.io/badge/python-3.10--3.14-blue)
+![Version 2.1.0 alpha](https://img.shields.io/badge/version-2.1.0--alpha-orange)
+![Python 3.10–3.15](https://img.shields.io/badge/python-3.10--3.15-blue)
 ![License GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-green)
 
 > [!WARNING]
@@ -33,12 +33,12 @@
 
 ## Install
 
-Requires **Python 3.10–3.14** on Windows, macOS or Linux.
+Requires **Python 3.10–3.15** on Windows, macOS or Linux.
 
 ```sh
 git clone https://github.com/astytimestwo/gods-hands.git
 cd gods-hands
-python -m venv .venv
+python -m venv .venv    # on Linux and macOS: python3 -m venv .venv
 ```
 
 Activate the environment (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` elsewhere), then:
@@ -47,6 +47,8 @@ Activate the environment (`.venv\Scripts\activate` on Windows, `source .venv/bin
 python -m pip install -e ".[gui]"   # app + desktop GUI
 # or: python -m pip install -e .    # command line only
 ```
+
+On **Linux**, the desktop app also needs a web view that Python can see. The simplest way is to install `".[gui-qt]"` instead of `".[gui]"` (about 600 MB). To use your system's smaller GTK one, follow the [desktop guide](docs/GUI.md#install-and-launch).
 
 Keep the vault on a normal local disk (NTFS, APFS, ext4). Network shares and cloud-sync folders such as OneDrive or Dropbox are not supported.
 
@@ -60,7 +62,7 @@ gods-hands-gui
 | --- | --- |
 | Windows | WebView2 (built into Windows 11) |
 | macOS | Nothing extra (uses WebKit) |
-| Linux | A GTK/WebKit or Qt backend |
+| Linux | Qt (`".[gui-qt]"`) or the system's GTK/WebKit |
 
 The app runs entirely from local files: no server, no analytics, no remote resources, and no Node.js. See the [desktop guide](docs/GUI.md) for setup details and current validation status.
 
@@ -94,15 +96,16 @@ To use a different vault file: `gods-hands-gui --vault "/path/to/vault.json"`.
 | List everything | `gods-hands list` |
 | Lock a secret for 10 minutes | `gods-hands lock private-note 10` |
 | Lock a secret from another program | `some-command \| gods-hands lock private-note 10 --stdin` |
-| Lock a file for 10 minutes | `gods-hands lock-file document report.pdf 10` |
+| Lock a file for 3 days | `gods-hands lock-file document report.pdf 3d` |
 | Lock a file and wipe the original | `gods-hands lock-file document report.pdf 10 --shred` |
 | Reveal a secret | `gods-hands unlock private-note` |
 | Recover a file | `gods-hands unlock document --output recovered.pdf` |
+| Recover a file into a folder | `gods-hands unlock document --output ~/Documents` |
 | Delete an entry | `gods-hands delete private-note` |
 
 **Details worth knowing**
 
-- **Durations** are a positive number of minutes (decimals allowed), up to 1,825 days. The lock rounds up to the next drand round and adds a 30-second safety margin.
+- **Durations** are minutes, or a number with `m`, `h`, `d` or `w`: `90`, `15m`, `2h`, `3d`, `1w`. Decimals work, up to 1,825 days. The lock rounds up to the next drand round and adds a 30-second safety margin.
 - **Creating a lock** needs the internet: two independent drand relays must agree on the current round.
 - **Secrets** are typed at a hidden prompt or piped in with `--stdin`, never passed as arguments.
 - **Revealed text** is printed to the terminal. Terminal logs, recordings and redirected output can keep it.
@@ -162,6 +165,7 @@ See the [security policy](SECURITY.md) to report a problem.
 <details>
 <summary><strong>Upgrading from older versions</strong></summary>
 
+- **From 2.0.0:** vaults open unchanged. After 2.1.0 changes a vault, 2.0.0 may no longer recognise the device, so back up the folder first if you might go back.
 - **From v0.1.0:** vaults open unchanged. The next change re-signs them with the new device key, after which v0.1.0 will no longer recognise the device. Back up the vault folder first if you might go back.
 - **Schema:** only schema 7 is supported. Recover schema 5/6 or NIST-based entries with an earlier trusted version before upgrading. Unsupported vaults are never converted or deleted automatically.
 - **Historical tlock-v1 bundles** used the wrong hash domain and can't be recovered with genuine Quicknet signatures.

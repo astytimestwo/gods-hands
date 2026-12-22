@@ -221,3 +221,77 @@ test('failed file authentication remains damaged until an explicit retry succeed
     await inspector.getByText('Revealed', { exact: true }).waitFor();
   } finally { await ui.close(); }
 });
+
+test('a Ready item keeps its Reveal button when the time labels refresh', async () => {
+  const ui = await openUI({ clock: true });
+  try {
+    const { page } = ui; await page.getByText('Recovery codes', { exact: true }).click();
+    const drawer = page.getByRole('complementary', { name: 'Item details' });
+    await drawer.getByRole('button', { name: 'Reveal secret', exact: true }).waitFor();
+    await page.clock.fastForward(16000);
+    assert.equal(await drawer.getByRole('button', { name: 'Reveal secret', exact: true }).count(), 1);
+    assert.equal(await drawer.getByText('Release time reached. Waiting for verified release material.').count(), 0);
+    // A locked item still moves on by itself once its time passes.
+    await page.getByText('Weekend plans', { exact: true }).click();
+    await drawer.getByRole('button', { name: 'Check availability', exact: true }).waitFor();
+    await page.clock.fastForward(200000);
+    await drawer.getByRole('button', { name: 'Check again', exact: true }).waitFor();
+  } finally { await ui.close(); }
+});
+
+test('a taken name is refused at Review and the typed secret stays', async () => {
+  const ui = await openUI();
+  try {
+    const { page } = ui; await page.keyboard.press('Control+n'); const dialog = page.getByRole('dialog', { name: 'New lock', exact: true });
+    await dialog.getByLabel('Secret, hidden by default').fill('SYNTHETIC-KEPT');
+    await dialog.getByLabel('Name', { exact: true }).fill(' Recovery codes '); await page.keyboard.press('Enter');
+    await dialog.getByRole('heading', { name: 'That name is already used' }).waitFor();
+    assert.equal(await dialog.getByLabel('Secret, hidden by default').inputValue(), 'SYNTHETIC-KEPT');
+    await dialog.getByLabel('Name', { exact: true }).fill('Fresh name'); await page.keyboard.press('Enter');
+    await dialog.getByRole('button', { name: 'Lock secret', exact: true }).waitFor();
+  } finally { await ui.close(); }
+});
+
+test('an accidental click outside or Escape does not discard typed input', async () => {
+  const ui = await openUI();
+  try {
+    const { page } = ui; const dialog = page.getByRole('dialog', { name: 'New lock', exact: true });
+    for (const leave of [() => page.mouse.click(5, 5), () => page.keyboard.press('Escape')]) {
+      await page.keyboard.press('Control+n'); await dialog.getByLabel('Secret, hidden by default').fill('SYNTHETIC-KEPT');
+      await leave(); await page.getByText('Do that again to discard what you entered.').waitFor();
+      assert.equal(await dialog.getByLabel('Secret, hidden by default').inputValue(), 'SYNTHETIC-KEPT');
+      await leave(); await dialog.waitFor({ state: 'detached' });
+    }
+    await page.keyboard.press('Control+n'); await dialog.waitFor(); await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' }); // nothing entered, nothing to protect
+  } finally { await ui.close(); }
+});
+
+test('a long filename becomes a valid lock name and the new lock is shown despite a filter', async () => {
+  const ui = await openUI({ pickedName: `${'n'.repeat(140)}.pdf` });
+  try {
+    const { page } = ui; await page.getByRole('group', { name: 'Filter items' }).getByRole('button', { name: 'Ready', exact: true }).click();
+    await page.keyboard.press('Control+n'); const dialog = page.getByRole('dialog', { name: 'New lock', exact: true });
+    await dialog.getByRole('button', { name: 'File', exact: true }).click(); await dialog.getByRole('button', { name: 'Choose file', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Change', exact: true }).waitFor();
+    const name = await dialog.getByLabel('Name', { exact: true }).inputValue();
+    assert.equal(name.length, 128); assert.ok(name.endsWith('….pdf'));
+    await dialog.getByRole('button', { name: 'Review lock', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Lock file', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+    await page.getByRole('grid').getByText(name, { exact: true }).waitFor();
+  } finally { await ui.close(); }
+});
+
+test('a failed check is not shown on an item selected meanwhile', async () => {
+  const ui = await openUI({ offline: true });
+  try {
+    const { page } = ui; await page.evaluate(() => { window.__ghMock.hold = 'check_release'; });
+    await page.getByText('Quarterly report', { exact: true }).click();
+    const drawer = page.getByRole('complementary', { name: 'Item details' });
+    await drawer.getByRole('button', { name: 'Check again', exact: true }).click();
+    await page.getByText('A note for Friday', { exact: true }).click();
+    await page.evaluate(() => { window.__ghMock.hold = null; });
+    await page.getByText('Quarterly report: Quicknet is unavailable.', { exact: true }).waitFor();
+    assert.equal(await drawer.getByRole('alert').count(), 0);
+  } finally { await ui.close(); }
+});

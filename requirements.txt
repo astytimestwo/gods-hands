@@ -1,5 +1,5 @@
 # Runtime dependencies for direct-source installs. The canonical dependency
 # metadata lives in pyproject.toml; keep these reproducible pins synchronized.
-cryptography==50.0.0
+cryptography==51.0.1
 requests==2.34.2
 py-ecc==8.0.0

@@ -30,7 +30,15 @@ from .gui_models import (
     derive_state,
 )
 from .tlock_engine import TLockError
-from .vault_logic import Vault, VaultError, VaultLockedError, VaultOfflineError
+from .vault_logic import (
+    Vault,
+    VaultBusyError,
+    VaultDeadlineError,
+    VaultError,
+    VaultLockedError,
+    VaultOfflineError,
+    VaultOutputError,
+)
 
 
 class NativeDialogs(Protocol):
@@ -67,6 +75,27 @@ def safe_problem(exc: Exception, operation: str) -> Problem:
             "Enough verified release material could not be obtained.",
             safety="Existing encrypted data remains in place. Source files are untouched.",
             action="Check your connection and retry. No verification checks will be bypassed.",
+        ).problem
+    if isinstance(exc, VaultBusyError):
+        return problem(
+            "VAULT_BUSY",
+            "The vault is in use",
+            "Another God’s Hands window or command is working on this vault.",
+            action="Wait for it to finish, then try again.",
+        ).problem
+    if isinstance(exc, VaultDeadlineError):
+        return problem(
+            "SEALING_TIMEOUT",
+            "Sealing took too long",
+            "The lock was not saved, because it could have opened earlier than you asked.",
+            action="Try again. Closing other heavy programs can help.",
+        ).problem
+    if isinstance(exc, VaultOutputError):
+        return problem(
+            "DESTINATION_UNAVAILABLE",
+            "The file could not be saved there",
+            "The folder is missing, full or not writable. The encrypted item is unaffected.",
+            action="Choose a different location.",
         ).problem
     if isinstance(exc, VaultError):
         # Match known backend categories, never render the original message.
@@ -165,6 +194,8 @@ def safe_problem(exc: Exception, operation: str) -> Problem:
 class ExpiringValues:
     """Bounded in-memory capabilities; Python cannot promise secure memory erasure."""
 
+    LIMIT = 32
+
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
         self._lock = threading.RLock()
@@ -173,12 +204,10 @@ class ExpiringValues:
     def put(self, value: Any, ttl: float) -> str:
         with self._lock:
             self.expire()
-            if len(self._values) >= 32:
-                raise problem(
-                    "BUSY",
-                    "Too many pending selections",
-                    "Close an existing dialog and try again.",
-                )
+            # Stay bounded by forgetting the oldest selection, which a newer one
+            # has usually replaced. Dicts keep insertion order.
+            while len(self._values) >= self.LIMIT:
+                del self._values[next(iter(self._values))]
             token = secrets.token_urlsafe(24)
             self._values[token] = (self._clock() + ttl, value)
             return token
@@ -491,7 +520,8 @@ class ApplicationService:
             "is_estimate": True,
         }
 
-    def _duration(self, time_token: str) -> float:
+    def _timing(self, time_token: str) -> tuple[float, float | None]:
+        """Return the lock's ``days`` and, for an exact choice, its wall-clock time."""
         value = self._temporary.get(time_token, consume=True)
         if value["kind"] != "time":
             raise ValueError("Invalid selection")
@@ -506,7 +536,8 @@ class ApplicationService:
                 "That time has passed",
                 "Choose a future available-after time.",
             )
-        return duration / 86400
+        exact = value["requested"] if value["mode"] == "exact" else None
+        return duration / 86400, exact
 
     def create_secret_lock(
         self, name: str, secret: str, time_token: str
@@ -516,7 +547,8 @@ class ApplicationService:
                 "EMPTY_SECRET", "Enter a secret", "The secret cannot be empty."
             )
         try:
-            return self._vault.lock(name, secret, self._duration(time_token))
+            days, unlock_at = self._timing(time_token)
+            return self._vault.lock(name, secret, days, unlock_at=unlock_at)
         finally:
             del secret
 
@@ -555,7 +587,8 @@ class ApplicationService:
                 "The source file changed",
                 "Select it again so the confirmation describes the current file.",
             )
-        return self._vault.lock_large(name, path, path.name, self._duration(time_token))
+        days, unlock_at = self._timing(time_token)
+        return self._vault.lock_large(name, path, path.name, days, unlock_at=unlock_at)
 
     def reveal_secret(self, item_id: str) -> dict[str, Any]:
         item = self._item(item_id)

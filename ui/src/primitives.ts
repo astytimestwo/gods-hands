@@ -1,7 +1,7 @@
 namespace GH {
   export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text?: string): HTMLElementTagNameMap[K] {
     const node = document.createElement(tag); node.className = className;
-    if (text !== undefined) node.textContent = text;
+    if (text !== undefined) node.textContent = visibleText(text);
     return node;
   }
   const iconPaths: Record<string, string[]> = {
@@ -107,7 +107,7 @@ namespace GH {
     readonly body = el('div', 'modal-body'); readonly footer = el('footer', 'modal-footer');
     private previous = document.activeElement as HTMLElement | null;
     private previousItemId = document.querySelector<HTMLElement>('tr.selected')?.dataset.itemId;
-    private cleanup: (() => void)[] = []; private allowClose = true;
+    private cleanup: (() => void)[] = []; private allowClose = true; private hasInput = (): boolean => false; private warned = false;
     constructor(title: string, description?: string, wide = false) {
       currentModal?.close(); currentModal = this;
       const app = document.querySelector<HTMLElement>('#app'); if (app) app.inert = true;
@@ -120,11 +120,11 @@ namespace GH {
       // Listen on the document: a control disabled while busy drops focus to <body>,
       // and the dialog must still close on Escape and keep Tab inside it.
       document.addEventListener('keydown', this.onKeydown); this.onClose(() => document.removeEventListener('keydown', this.onKeydown));
-      this.root.addEventListener('pointerdown', event => { if (event.target === this.root) this.close(); });
+      this.root.addEventListener('pointerdown', event => { if (event.target === this.root) this.dismiss(); });
       window.setTimeout(() => this.focusable()[1]?.focus(), 0);
     }
     private readonly onKeydown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.close(); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.dismiss(); }
       if (event.key === 'Tab') {
         const nodes = this.focusable(); const first = nodes[0]; const last = nodes[nodes.length - 1];
         if (!first) { event.preventDefault(); return; }
@@ -135,6 +135,12 @@ namespace GH {
     };
     private focusable(): HTMLElement[] { return Array.from(this.panel.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]')).filter(node => node.offsetParent !== null); }
     onClose(callback: () => void): void { this.cleanup.push(callback); }
+    // Escape and clicking outside are easy to do by accident, so ask twice before losing input.
+    guard(hasInput: () => boolean): void { this.hasInput = hasInput; }
+    private dismiss(): void {
+      if (this.allowClose && !this.warned && this.hasInput()) { this.warned = true; toast('Do that again to discard what you entered.'); return; }
+      this.close();
+    }
     busy(value: boolean): void { this.allowClose = !value; this.panel.setAttribute('aria-busy', String(value)); }
     close(): void {
       if (!this.allowClose) return;
@@ -157,7 +163,7 @@ namespace GH {
   export function toast(message: string): void {
     let region = document.querySelector<HTMLElement>('#toast');
     if (!region) { region = el('div', 'toast'); region.id = 'toast'; region.setAttribute('role', 'status'); document.body.append(region); }
-    region.textContent = message; region.hidden = false; window.clearTimeout(toastTimer); toastTimer = window.setTimeout(() => { if (region) region.hidden = true; }, 6500);
+    region.textContent = visibleText(message); region.hidden = false; window.clearTimeout(toastTimer); toastTimer = window.setTimeout(() => { if (region) region.hidden = true; }, 6500);
   }
   export function applyPreferences(preferences: Preferences): void {
     document.documentElement.dataset.theme = preferences.theme;

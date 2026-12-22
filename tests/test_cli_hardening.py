@@ -177,7 +177,7 @@ def test_module_entry_and_version(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         runpy.run_module("gods_hands", run_name="__main__")
     assert exc.value.code == 0
-    assert "2.0.0" in capsys.readouterr().out
+    assert "2.1.0" in capsys.readouterr().out
 
 
 def test_lazy_vault_creation(fake, monkeypatch):

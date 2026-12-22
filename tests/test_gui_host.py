@@ -3,6 +3,8 @@
 import json
 import re
 import sys
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -172,10 +174,14 @@ def test_drop_only_returns_opaque_file_metadata_and_redacts_failures(native):
 
 
 def test_window_close_waits_for_active_write_then_clears_capabilities(native):
+    shown = threading.Event()
+    native.window.run_js.side_effect = lambda script: shown.set()
+
     def start(**kwargs):
         native.bridge._busy.return_value = True
         assert native.window.events.closing.fire() == [False]
         native.bridge._close.assert_not_called()
+        assert shown.wait(5)
         assert "gh-operation-running" in native.window.run_js.call_args.args[0]
         native.bridge._busy.return_value = False
         assert native.window.events.closing.fire() == [True]
@@ -185,6 +191,54 @@ def test_window_close_waits_for_active_write_then_clears_capabilities(native):
     native.adapter.start.side_effect = start
     assert gui.main([]) == 0
     assert native.bridge._close.call_count == 3  # closing, closed, main's finally
+
+
+def test_closing_while_busy_never_waits_on_the_ui_thread(native):
+    """run_js waits for the UI thread that runs this handler, so it must not block."""
+    ui_answers = threading.Event()
+    callers = []
+
+    def run_js(script):
+        callers.append(threading.current_thread())
+        ui_answers.wait(10)
+        raise RuntimeError("the window has gone")
+
+    native.window.run_js.side_effect = run_js
+
+    def start(**kwargs):
+        native.bridge._busy.return_value = True
+        began = time.monotonic()
+        assert native.window.events.closing.fire() == [False]
+        assert time.monotonic() - began < 5
+        ui_answers.set()
+        deadline = time.monotonic() + 5
+        while not callers and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert callers and callers[0] is not threading.current_thread()
+
+    native.adapter.start.side_effect = start
+    assert gui.main([]) == 0
+
+
+@pytest.mark.parametrize(
+    "platform, expected",
+    [("linux", ("[gui-qt]", "--system-site-packages")), ("darwin", ("[gui]",))],
+)
+def test_missing_native_toolkit_explains_how_to_add_one(
+    native, monkeypatch, capsys, platform, expected
+):
+    class WebViewException(Exception):
+        pass
+
+    monkeypatch.setattr(gui.sys, "platform", platform)
+    native.adapter.start.side_effect = WebViewException(
+        "You must have either QT or GTK with Python extensions installed"
+    )
+    assert gui.main([]) == 1
+    error = capsys.readouterr().err
+    assert all(text in error for text in expected)
+    assert "INTERNAL_ERROR" not in error
+    native.bridge._close.assert_called_once()
 
 
 @pytest.mark.parametrize("failure_point", ["create_window", "start"])

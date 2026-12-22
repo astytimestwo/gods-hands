@@ -1,6 +1,6 @@
 # Contributing
 
-Use Python 3.10–3.14 and install `python -m pip install -e ".[dev,security]"` in a virtual environment.
+Use Python 3.10–3.15 and install `python -m pip install -e ".[dev,security]"` in a virtual environment.
 
 ```sh
 python -m ruff check gods_hands tests scripts cli.py
@@ -23,7 +23,7 @@ Modules named `tests/test_vault*.py` receive the offline relay fixture from `tes
 
 The CLI-only installation stays supported. Use `python -m pip install -e ".[dev,gui]"` for native desktop development. See [GUI.md](docs/GUI.md) for platform prerequisites, architecture and privacy boundaries.
 
-The frontend has no runtime npm dependencies. Node 24.14.1 or newer provides the bundled TypeScript syntax transform. Edit `ui/src`, then rebuild the committed package assets:
+The frontend has no runtime npm dependencies. Use Node 24 (24.14.1 or newer): it provides the bundled TypeScript syntax transform, which Node 26 removed. Edit `ui/src`, then rebuild the committed package assets:
 
 ```sh
 cd ui

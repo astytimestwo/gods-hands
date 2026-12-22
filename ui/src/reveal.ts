@@ -14,7 +14,7 @@ namespace GH {
     }
     const modal = new Modal(item.name, 'Secret'); let handle: RevealHandle | null = null; let revoked = false; let expiry = 0;
     const content = el('div', 'reveal-content'); const text = el('textarea', 'input revealed-text'); text.readOnly = true; text.rows = 4; text.setAttribute('aria-label', 'Revealed secret'); text.setAttribute('data-private', 'true'); text.hidden = true;
-    const masked = el('div', 'reveal-mask', '••••••••••••'); masked.setAttribute('aria-label', 'Secret hidden');
+    const masked = el('div', 'reveal-mask', '••••••••••••'); masked.setAttribute('role', 'img'); masked.setAttribute('aria-label', 'Secret hidden');
     const hint = el('p', 'muted', 'Verifying and revealing locally…'); hint.setAttribute('role', 'status'); const errors = el('div');
     const actions = el('div', 'reveal-actions'); const show = button('Show', () => { void toggleShow(); }, 'secondary', 'eye'); const copy = button('Copy', () => { void copyValue(); }, 'secondary', 'copy');
     show.disabled = true; copy.disabled = true; actions.append(show, copy); content.append(masked, text, actions, hint, errors); modal.body.append(content);

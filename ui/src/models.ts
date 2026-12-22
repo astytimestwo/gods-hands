@@ -53,8 +53,10 @@ namespace GH {
     // Calendar preview only; Python still enforces the permitted duration and final round.
     return amount >= 1000 && Number.isFinite(new Date(Date.now() + amount).getTime()) ? amount : null;
   }
-  export function dateTime(timestamp: number, exact = false): string {
-    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: exact ? 'numeric' : undefined,
+  export function dateTime(timestamp: number, exact = false, now = Date.now() / 1000): string {
+    // Leave the year out only when it is the current one: "Sep 20" must never mean 2029.
+    const year = exact || new Date(timestamp * 1000).getFullYear() !== new Date(now * 1000).getFullYear();
+    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: year ? 'numeric' : undefined,
       hour: 'numeric', minute: '2-digit', timeZoneName: exact ? 'short' : undefined }).format(new Date(timestamp * 1000));
   }
   export function dateOnly(timestamp: number): string {
@@ -70,6 +72,17 @@ namespace GH {
     if (seconds < 3600) return `${Math.ceil(seconds / 60)} min remaining`;
     if (seconds < 86400) { const minutes = Math.ceil(seconds / 60); return `${Math.floor(minutes / 60)}h ${minutes % 60}m remaining`; }
     const days = Math.ceil(seconds / 86400); return `${days} ${days === 1 ? 'day' : 'days'} remaining`;
+  }
+  export const MAX_NAME = 128;
+  // A filename is offered as the lock's name, so shorten it to fit and keep its extension.
+  export function fitName(filename: string): string {
+    const characters = Array.from(filename); if (characters.length <= MAX_NAME) return filename;
+    const extension = Array.from(filename.match(/\.[^.\s]{1,15}$/)?.[0] ?? '');
+    return [...characters.slice(0, MAX_NAME - 1 - extension.length), '…', ...extension].join('');
+  }
+  // Controls that reorder or hide text could make a name read as another one. Show them instead.
+  export function visibleText(text: string): string {
+    return text.replace(/[\u200B\u2060\u2066-\u2069\u202A-\u202E\uFEFF]/g, '\uFFFD');
   }
   export function sizeText(bytes: number | null): string {
     if (bytes === null) return 'Size not recorded';
