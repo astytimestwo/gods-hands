@@ -1,6 +1,8 @@
-# God's Hands
+# God's Hands: lock text and files until a future date
 
-**Lock text and files until a future time.** God's Hands encrypts your data so it can only be opened after a date you choose. The key comes from the public [drand Quicknet](https://drand.love) randomness beacon, which publishes a signature every few seconds; your lock opens with the signature for its round. Nothing is uploaded. Everything stays on your computer.
+God's Hands encrypts your data so it can only be opened after a time you choose. Nobody can open it early, not even you. Use it as a digital time capsule, or to keep something away from yourself for a while. It has a desktop app and a command line, for Windows, macOS and Linux.
+
+The key doesn't exist yet when you lock. It comes from [drand Quicknet](https://drand.love), a public service that publishes a new signature every three seconds; your lock opens with the signature for its moment. Nothing is uploaded. Everything stays on your computer.
 
 [![Release checks](https://github.com/astytimestwo/gods-hands/actions/workflows/tests.yml/badge.svg)](https://github.com/astytimestwo/gods-hands/actions/workflows/tests.yml)
 ![Version 2.1.0 alpha](https://img.shields.io/badge/version-2.1.0--alpha-orange)
@@ -20,6 +22,7 @@
 - [Command line](#command-line)
 - [What it protects, and what it doesn't](#what-it-protects-and-what-it-doesnt)
 - [Moving, upgrading and backups](#moving-upgrading-and-backups)
+- [Questions](#questions)
 - [Development](#development)
 
 ## How it works
@@ -171,6 +174,16 @@ See the [security policy](SECURITY.md) to report a problem.
 - **Historical tlock-v1 bundles** used the wrong hash domain and can't be recovered with genuine Quicknet signatures.
 - **`--permanent`** has been removed. Existing permanent flags are ignored and dropped on the next write.
 </details>
+
+## Questions
+
+**What if drand shuts down?** Then locks that haven't opened yet can't be opened. That is the main reason to keep a separate copy of anything you can't lose.
+
+**Can I open a lock early if I change my mind?** No. There is no backdoor and no reset.
+
+**Can changing my computer's clock open it?** No. It needs the published signature, not the time on your computer. (Old "soft" locks from early versions are the exception: they use a local timer.)
+
+**Is it compatible with tlock or age files?** No. It uses the same drand network but its own file format.
 
 ## Development
 
